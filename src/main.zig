@@ -7,6 +7,7 @@ const codegen = @import("./codegen/codegen.zig");
 const memory = @import("./core/memory.zig");
 const types = @import("./core/types.zig");
 const workspaces = @import("./core/workspaces.zig");
+const scene = @import("./core/scene.zig");
 
 const sdl = @import("sdl");
 const c = sdl.c;
@@ -71,6 +72,13 @@ pub fn main() !void {
 
     var workspace_array = memory.WorkspaceArray.init();
     workspaces.initialize_workspaces(&root, &workspace_array);
+
+    var global_scene = scene.Scene.init(std.heap.page_allocator);
+    defer global_scene.deinit();
+    if (root.desktop.nodes) |nodes| {
+        const root_ids = try global_scene.importRoots(.desktop, nodes);
+        defer std.heap.page_allocator.free(root_ids);
+    }
 
     std.debug.print("desktop size: {}x{}\n\n", .{ root.desktop.size.x, root.desktop.size.y });
 

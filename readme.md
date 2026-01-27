@@ -4,6 +4,24 @@ Swen is an experimental compositor aimed at providing native vector-based render
 
 ![Example Screenshot](./example.png)
 
+## Building
+
+### SDL renderer backend (default)
+
+```sh
+zig build run
+```
+
+### Skia GPU backend (OpenGL)
+
+This backend uses SDL2 for windowing and an OpenGL context, then renders via Skia Ganesh.
+
+You must provide a Skia build (headers + library) via build options:
+
+```sh
+zig build run -Dbackend=skia_gl -Dskia_root=/path/to/skia -Dskia_lib=/path/to/libskia.a
+```
+
 ## Premise
 
 Swen is inspired by the NeWS operating system and informed by modern UI frameworks like Flutter. By offloading graphics runtime from the app to the compositor, native apps no longer need their own graphics runtime or frame loop. Since rendering for most UI only needs to happen upon state change, a system of caching and diffing should allow noticeable resource efficiency compared to X11 or Wayland. 

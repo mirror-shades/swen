@@ -143,13 +143,14 @@ fn parseDesktop(
                         .rect => |rect| {
                             if (rect.children) |children| {
                                 for (children) |child| {
-                                    const child_id: u64 = switch (child) {
+                                    const child_id: types.NodeId = switch (child) {
                                         .rect => |r| r.node_id,
                                         .text => |t| t.node_id,
                                         .transform => |tr| tr.node_id,
                                     };
-                                    if (child_id > 0 and child_id <= is_child.len) {
-                                        is_child[child_id - 1] = true;
+                                    const child_id_int = child_id.toInt();
+                                    if (child_id_int > 0 and child_id_int <= is_child.len) {
+                                        is_child[child_id_int - 1] = true;
                                     }
                                 }
                             }
@@ -157,13 +158,14 @@ fn parseDesktop(
                         .transform => |transform| {
                             if (transform.children) |children| {
                                 for (children) |child| {
-                                    const child_id: u64 = switch (child) {
+                                    const child_id: types.NodeId = switch (child) {
                                         .rect => |r| r.node_id,
                                         .text => |t| t.node_id,
                                         .transform => |tr| tr.node_id,
                                     };
-                                    if (child_id > 0 and child_id <= is_child.len) {
-                                        is_child[child_id - 1] = true;
+                                    const child_id_int = child_id.toInt();
+                                    if (child_id_int > 0 and child_id_int <= is_child.len) {
+                                        is_child[child_id_int - 1] = true;
                                     }
                                 }
                             }
@@ -174,13 +176,14 @@ fn parseDesktop(
 
                 var root_count: usize = 0;
                 for (all_nodes) |node| {
-                    const id: u64 = switch (node) {
+                    const id: types.NodeId = switch (node) {
                         .rect => |r| r.node_id,
                         .text => |t| t.node_id,
                         .transform => |tr| tr.node_id,
                     };
-                    if (id == 0) continue;
-                    if (id <= is_child.len and is_child[id - 1]) continue;
+                    const id_int = id.toInt();
+                    if (id_int == 0) continue;
+                    if (id_int <= is_child.len and is_child[id_int - 1]) continue;
                     root_count += 1;
                 }
 
@@ -191,13 +194,14 @@ fn parseDesktop(
 
                 var idx: usize = 0;
                 for (all_nodes) |node| {
-                    const id: u64 = switch (node) {
+                    const id: types.NodeId = switch (node) {
                         .rect => |r| r.node_id,
                         .text => |t| t.node_id,
                         .transform => |tr| tr.node_id,
                     };
-                    if (id == 0) continue;
-                    if (id <= is_child.len and is_child[id - 1]) continue;
+                    const id_int = id.toInt();
+                    if (id_int == 0) continue;
+                    if (id_int <= is_child.len and is_child[id_int - 1]) continue;
                     root_nodes[idx] = node;
                     idx += 1;
                 }
@@ -451,13 +455,14 @@ fn parseRectBody(tracker: *TokenTracker, local_position: Vector) Error!Rect {
                             .rect => |r| {
                                 if (r.children) |children| {
                                     for (children) |child| {
-                                        const child_id: u64 = switch (child) {
+                                        const child_id: types.NodeId = switch (child) {
                                             .rect => |cr| cr.node_id,
                                             .text => |ct| ct.node_id,
                                             .transform => |ctf| ctf.node_id,
                                         };
-                                        if (child_id > 0 and child_id <= is_child.len) {
-                                            is_child[child_id - 1] = true;
+                                        const child_id_int = child_id.toInt();
+                                        if (child_id_int > 0 and child_id_int <= is_child.len) {
+                                            is_child[child_id_int - 1] = true;
                                         }
                                     }
                                 }
@@ -465,13 +470,14 @@ fn parseRectBody(tracker: *TokenTracker, local_position: Vector) Error!Rect {
                             .transform => |t| {
                                 if (t.children) |children| {
                                     for (children) |child| {
-                                        const child_id: u64 = switch (child) {
+                                        const child_id: types.NodeId = switch (child) {
                                             .rect => |cr| cr.node_id,
                                             .text => |ct| ct.node_id,
                                             .transform => |ctf| ctf.node_id,
                                         };
-                                        if (child_id > 0 and child_id <= is_child.len) {
-                                            is_child[child_id - 1] = true;
+                                        const child_id_int = child_id.toInt();
+                                        if (child_id_int > 0 and child_id_int <= is_child.len) {
+                                            is_child[child_id_int - 1] = true;
                                         }
                                     }
                                 }
@@ -482,13 +488,14 @@ fn parseRectBody(tracker: *TokenTracker, local_position: Vector) Error!Rect {
 
                     var root_count: usize = 0;
                     for (all_nodes) |node| {
-                        const id: u64 = switch (node) {
+                        const id: types.NodeId = switch (node) {
                             .rect => |r| r.node_id,
                             .text => |t| t.node_id,
                             .transform => |tr| tr.node_id,
                         };
-                        if (id == 0) continue;
-                        if (id <= is_child.len and is_child[id - 1]) continue;
+                        const id_int = id.toInt();
+                        if (id_int == 0) continue;
+                        if (id_int <= is_child.len and is_child[id_int - 1]) continue;
                         root_count += 1;
                     }
 
@@ -499,13 +506,14 @@ fn parseRectBody(tracker: *TokenTracker, local_position: Vector) Error!Rect {
 
                     var idx: usize = 0;
                     for (all_nodes) |node| {
-                        const id: u64 = switch (node) {
+                        const id: types.NodeId = switch (node) {
                             .rect => |r| r.node_id,
                             .text => |t| t.node_id,
                             .transform => |tr| tr.node_id,
                         };
-                        if (id == 0) continue;
-                        if (id <= is_child.len and is_child[id - 1]) continue;
+                        const id_int = id.toInt();
+                        if (id_int == 0) continue;
+                        if (id_int <= is_child.len and is_child[id_int - 1]) continue;
                         root_nodes[idx] = node;
                         idx += 1;
                     }
@@ -545,7 +553,7 @@ fn parseRectBody(tracker: *TokenTracker, local_position: Vector) Error!Rect {
         return reporter.throwError("expected background in rect node", tracker.peek().span.line, tracker.peek().span.column, tracker.peek().span.offset, Error.MissingProperty);
     }
 
-    rect.node_id = tracker.next_node_id;
+    rect.node_id = types.NodeId.fromInt(tracker.next_node_id);
     tracker.next_node_id += 1;
     return rect;
 }
@@ -556,7 +564,7 @@ fn parseTransform(tracker: *TokenTracker, local_position: Vector) !types.Transfo
     }
 
     var transform = types.Transform{
-        .node_id = 0,
+        .node_id = .invalid,
         .id = null,
         .position = null,
         .local_position = local_position,
@@ -618,7 +626,7 @@ fn parseTransform(tracker: *TokenTracker, local_position: Vector) !types.Transfo
     }
 
     transform.local_position = local_position;
-    transform.node_id = tracker.next_node_id;
+    transform.node_id = types.NodeId.fromInt(tracker.next_node_id);
     tracker.next_node_id += 1;
     return transform;
 }
@@ -662,7 +670,7 @@ fn parseTextBody(tracker: *TokenTracker, local_position: Vector) !types.Text {
     }
 
     var text = Text{
-        .node_id = 0,
+        .node_id = .invalid,
         .id = null,
         .body = "",
         .color = Color{ .r = 0, .g = 0, .b = 0, .a = 255 },
@@ -726,7 +734,7 @@ fn parseTextBody(tracker: *TokenTracker, local_position: Vector) !types.Text {
         return reporter.throwError("expected text size in text node", tracker.peek().span.line, tracker.peek().span.column, tracker.peek().span.offset, Error.MissingProperty);
     }
     text.local_position = local_position;
-    text.node_id = tracker.next_node_id;
+    text.node_id = types.NodeId.fromInt(tracker.next_node_id);
     tracker.next_node_id += 1;
     return text;
 }
@@ -793,25 +801,6 @@ fn parseColor(tracker: *TokenTracker) !types.Color {
     return types.Color{ .r = r, .g = g, .b = b, .a = a };
 }
 
-fn parseLayout(tracker: *TokenTracker) !?types.Layout {
-    if (tracker.peek().tag != .identifier) {
-        return reporter.throwError("expected layout value", tracker.peek().span.line, tracker.peek().span.column, tracker.peek().span.offset, Error.ExpectedIdentifier);
-    }
-    const value_token = tracker.peek();
-    var layout: ?types.Layout = null;
-    switch (value_token.tag) {
-        .grid => layout = .grid,
-        .stack => layout = .stack,
-        .float => layout = .float,
-        .monocle => layout = .monocle,
-        else => {
-            return reporter.throwError("expected grid|stack|float|monocle after layout keyword", tracker.peek().span.line, tracker.peek().span.column, tracker.peek().span.offset, Error.ExpectedIdentifier);
-        },
-    }
-    tracker.advance();
-    return layout;
-}
-
 fn consumeNumber(comptime T: type, tracker: *TokenTracker, field: []const u8) !T {
     const number_token = tracker.peek();
     const literal = number_token.literal;
@@ -859,7 +848,7 @@ fn initDesktop() types.Desktop {
 
 fn initRect() Rect {
     return Rect{
-        .node_id = 0,
+        .node_id = .invalid,
         .id = null,
         .size = types.Vector{ .x = 0, .y = 0 },
         .local_position = types.Vector{ .x = 0, .y = 0 },

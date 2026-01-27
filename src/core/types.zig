@@ -2,6 +2,41 @@ const std = @import("std");
 
 const helpers = @import("../utils/helpers.zig");
 
+pub const NodeId = enum(u64) {
+    invalid = 0,
+    _,
+
+    pub fn fromInt(value: u64) NodeId {
+        return @enumFromInt(value);
+    }
+
+    pub fn toInt(self: NodeId) u64 {
+        return @intFromEnum(self);
+    }
+
+    pub fn isValid(self: NodeId) bool {
+        return self != .invalid;
+    }
+};
+
+pub fn nodeIdFromStableString(id: []const u8) NodeId {
+    // djb2 hash, with a high-bit tag to avoid collisions with the monotonic ids
+    // we generate for anonymous nodes.
+    var hash: u64 = 5381;
+    for (id) |c| {
+        hash = ((hash << 5) +% hash) +% c;
+    }
+    hash |= (@as(u64, 1) << 63);
+    if (hash == 0) hash = 1;
+    return NodeId.fromInt(hash);
+}
+
+pub const Owner = enum {
+    system,
+    desktop,
+    app,
+};
+
 pub const Vector = struct { x: i32, y: i32 };
 pub const Color = struct { r: u8, g: u8, b: u8, a: u8 };
 pub const Matrix = struct { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 };
@@ -36,7 +71,7 @@ pub const App = struct {
 };
 
 pub const Rect = struct {
-    node_id: u64,
+    node_id: NodeId,
     id: ?[]const u8,
     size: Vector,
     position: ?Vector,
@@ -46,7 +81,7 @@ pub const Rect = struct {
 };
 
 pub const Transform = struct {
-    node_id: u64,
+    node_id: NodeId,
     id: ?[]const u8,
     position: ?Vector,
     local_position: Vector,
@@ -55,7 +90,7 @@ pub const Transform = struct {
 };
 
 pub const Text = struct {
-    node_id: u64,
+    node_id: NodeId,
     id: ?[]const u8,
     body: []const u8,
     color: Color,
@@ -70,7 +105,7 @@ pub const Node = union(enum) {
     transform: Transform,
 };
 
-const Span = struct {
+pub const Span = struct {
     line: usize,
     column: usize,
     offset: usize,
@@ -327,14 +362,14 @@ pub const TextRef = union(enum) {
 
 pub const Instruction = union(enum) {
     draw_rect: struct {
-        node_id: u64,
+        node_id: NodeId,
         bounds: Bounds,
         color: Color,
         corner_radius: u16 = 0,
     },
 
     draw_text: struct {
-        node_id: u64,
+        node_id: NodeId,
         bounds: Bounds,
         text: TextRef,
         color: Color,
@@ -348,14 +383,14 @@ pub const Instruction = union(enum) {
     },
 
     begin_clip: struct {
-        clip_id: u64,
+        clip_id: NodeId,
         bounds: Bounds,
     },
 
     end_clip,
 
     begin_cache_group: struct {
-        group_id: u64,
+        group_id: NodeId,
         bounds: Bounds,
     },
 

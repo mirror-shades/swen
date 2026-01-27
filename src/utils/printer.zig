@@ -1,9 +1,5 @@
 const std = @import("std");
-const helpers = @import("./helpers.zig");
 const types = @import("../core/types.zig");
-const iVector = types.iVector;
-const uVector = types.uVector;
-const memory = @import("../core/memory.zig");
 
 pub fn printSceneTree(root: *types.Root) void {
     printIndent(0);

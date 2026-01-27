@@ -106,20 +106,20 @@ pub const TileWork = struct {
 
 pub const DirtyRegion = struct {
     bounds: types.Bounds,
-    source_node: u64,
+    source_node: types.NodeId,
     frame: u64,
 };
 
 pub const IRInstruction = union(enum) {
     draw_rect: struct {
-        node_id: u64,
+        node_id: types.NodeId,
         bounds: types.Bounds,
         paint_key: PaintKey,
         corner_radius: u16 = 0,
     },
 
     draw_text: struct {
-        node_id: u64,
+        node_id: types.NodeId,
         bounds: types.Bounds,
         text_ref: types.TextRef,
         paint_key: PaintKey,
@@ -134,7 +134,7 @@ pub const IRInstruction = union(enum) {
     },
 
     begin_clip: struct {
-        clip_id: u64,
+        clip_id: types.NodeId,
         bounds: types.Bounds,
         clip_key: ClipKey,
     },
@@ -142,7 +142,7 @@ pub const IRInstruction = union(enum) {
     end_clip,
 
     begin_cache_group: struct {
-        group_id: u64,
+        group_id: types.NodeId,
         bounds: types.Bounds,
         content_hash: u64,
     },
@@ -232,7 +232,7 @@ pub const IRBuffer = struct {
 
     pub fn emitRect(
         self: *IRBuffer,
-        node_id: u64,
+        node_id: types.NodeId,
         bounds: types.Bounds,
         color: types.Color,
         corner_radius: u16,
@@ -249,7 +249,7 @@ pub const IRBuffer = struct {
 
     pub fn emitText(
         self: *IRBuffer,
-        node_id: u64,
+        node_id: types.NodeId,
         bounds: types.Bounds,
         text_ref: types.TextRef,
         color: types.Color,
@@ -279,7 +279,7 @@ pub const IRBuffer = struct {
         self.state_depth -= 1;
     }
 
-    pub fn beginClip(self: *IRBuffer, clip_id: u64, bounds: types.Bounds) !void {
+    pub fn beginClip(self: *IRBuffer, clip_id: types.NodeId, bounds: types.Bounds) !void {
         if (self.clip_depth >= 32) {
             return error.ClipStackOverflow;
         }
@@ -417,7 +417,7 @@ pub const TileScheduler = struct {
 
     fn binRect(
         self: *TileScheduler,
-        node_id: u64,
+        node_id: types.NodeId,
         bounds: types.Bounds,
         paint_key: PaintKey,
     ) !void {
@@ -533,7 +533,7 @@ pub const TileScheduler = struct {
         self.stats.total_segments = @intCast(self.segment_count);
     }
 
-    pub fn markDirty(self: *TileScheduler, bounds: types.Bounds, source_node: u64, frame: u64) void {
+    pub fn markDirty(self: *TileScheduler, bounds: types.Bounds, source_node: types.NodeId, frame: u64) void {
         if (self.dirty_count >= 256) return;
         self.dirty_regions[self.dirty_count] = .{
             .bounds = bounds,
@@ -640,15 +640,9 @@ pub fn lowerDesktop(ir_buf: *IRBuffer, desktop: types.Desktop) IRError!void {
     }
 }
 
-fn generateNodeId(id_opt: ?[]const u8) u64 {
-    if (id_opt) |id| {
-        var hash: u64 = 5381;
-        for (id) |c| {
-            hash = ((hash << 5) +% hash) +% c;
-        }
-        return hash;
-    }
-    return 0;
+fn generateNodeId(id_opt: ?[]const u8) types.NodeId {
+    if (id_opt) |id| return types.nodeIdFromStableString(id);
+    return .invalid;
 }
 
 fn makeTextRef(body: []const u8) types.TextRef {
