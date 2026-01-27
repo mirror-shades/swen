@@ -2,6 +2,10 @@
 
 ### 0) Preparation + guardrails
 - **Goal**: introduce stable node identity + ownership, centralize node storage, enforce permissioned mutations, then refactor subtrees and add rendering + input features with tests.
+- **Scope (v0 truth)**:
+  - Linux-first development (other platforms are not supported/tested yet).
+  - Single renderer backend: Skia Ganesh (OpenGL). SDL2 is a temporary host for window + events + GL context.
+  - Wayland legacy surface hosting is **out of scope** until native apps are working (later milestone).
 - **Before changing code**:
   - Read: `readme.md`, `contract.md`, and any relevant types in `src/core/types.zig`, `src/core/workspaces.zig`, `src/render/compositor.zig`, `src/parsing/*`, `src/codegen/*`.
   - Identify where “scene graph / nodes” currently exist (or are implied) and where “desktop/apps/wayland” trees are represented.
@@ -51,7 +55,7 @@
 
 ### 4) Refactor `desktop/apps/wayland` subtrees to use the new store
 - **Locate representation**:
-  - Identify how “desktop”, “apps”, and “wayland” are currently modeled (likely scattered across `src/core/workspaces.zig` and rendering).
+  - Identify how “desktop” and “apps” are currently modeled (likely scattered across `src/core/workspaces.zig` and rendering).
 - **Refactor to nodes**:
   - Represent each subtree root as a node in `Scene`.
   - Move child management to `Scene` relationships (parent/children).
@@ -59,8 +63,10 @@
 - **Preserve behavior**:
   - Ensure ordering/layout behavior stays equivalent (or document intentional changes).
 - **Done when**:
-  - Desktop/apps/wayland trees are expressed in terms of `NodeId` + `Scene`.
+  - Desktop/apps trees are expressed in terms of `NodeId` + `Scene`.
   - No remaining code directly mutates old subtree structures.
+
+> Note: the “wayland” subtree is a later milestone; for v0, focus on desktop + native apps.
 
 ### 5) Implement properties: `Z`, `clip`, `hittest`, `opacity`
 - **Define property schema**:

@@ -3,23 +3,21 @@ const sdl = @import("sdl");
 const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
-    const default_target: std.Target.Query = if (builtin.os.tag == .windows)
-        .{ .abi = .msvc }
-    else
-        .{};
+    const default_target: std.Target.Query = if (builtin.os.tag == .windows) .{ .abi = .msvc } else .{};
     const target = b.standardTargetOptions(.{ .default_target = default_target });
     const optimize = b.standardOptimizeOption(.{});
 
     const target_info = target.result;
     const is_windows = target_info.os.tag == .windows;
 
-    const backend = b.option([]const u8, "backend", "Rendering backend: sdl_renderer|skia_gl") orelse "sdl_renderer";
-
     const sdl_config_path = b.option([]const u8, "sdl_config_path", "Path to SDL.zig config JSON") orelse ".build_config/sdl.json";
     ensureSdlConfig(b, sdl_config_path, is_windows);
 
     const skia_root = b.option([]const u8, "skia_root", "Path to Skia source root (for headers)") orelse "";
     const skia_lib = b.option([]const u8, "skia_lib", "Path to Skia library (typically libskia.a)") orelse "";
+
+    if (skia_root.len == 0) @panic("requires -Dskia_root=/path/to/skia");
+    if (skia_lib.len == 0) @panic("requires -Dskia_lib=/path/to/libskia.a");
 
     const exe = b.addExecutable(.{
         .name = "swen",
@@ -35,37 +33,22 @@ pub fn build(b: *std.Build) void {
     sdk.link(exe, .dynamic, sdl.Library.SDL2);
     exe.root_module.addImport("sdl", sdk.getWrapperModule());
 
-    const options = b.addOptions();
-    options.addOption([]const u8, "backend", backend);
-    exe.root_module.addOptions("build_options", options);
-
     exe.linkLibC();
 
-    if (std.mem.eql(u8, backend, "skia_gl")) {
-        if (skia_root.len == 0) @panic("backend=skia_gl requires -Dskia_root=/path/to/skia");
-        if (skia_lib.len == 0) @panic("backend=skia_gl requires -Dskia_lib=/path/to/libskia.a");
-
-        exe.addIncludePath(.{ .cwd_relative = skia_root });
-        exe.addCSourceFile(.{
-            .file = b.path("src/render/skia_shim.cpp"),
-            .flags = &[_][]const u8{ "-std=c++17" },
-        });
-        exe.linkLibCpp();
-        switch (target_info.os.tag) {
-            .windows => exe.linkSystemLibrary("opengl32"),
-            .macos => exe.linkFramework("OpenGL"),
-            else => exe.linkSystemLibrary("GL"),
-        }
-        exe.addObjectFile(.{ .cwd_relative = skia_lib });
+    exe.addIncludePath(.{ .cwd_relative = skia_root });
+    exe.addCSourceFile(.{
+        .file = b.path("src/render/skia_shim.cpp"),
+        .flags = &[_][]const u8{"-std=c++17"},
+    });
+    exe.linkLibCpp();
+    switch (target_info.os.tag) {
+        .windows => exe.linkSystemLibrary("opengl32"),
+        .macos => exe.linkFramework("OpenGL"),
+        else => exe.linkSystemLibrary("GL"),
     }
+    exe.addObjectFile(.{ .cwd_relative = skia_lib });
 
-    if (is_windows) {
-        const sdl_dll: std.Build.LazyPath = .{
-            .cwd_relative = "C:/Users/User/scoop/apps/sdl2/current/lib/SDL2.dll",
-        };
-        const dll_install = b.addInstallFileWithDir(sdl_dll, .bin, "SDL2.dll");
-        b.getInstallStep().dependOn(&dll_install.step);
-    }
+    // Keep install simple and platform-agnostic; SDL2 runtime setup is up to the user/packaging.
 
     b.installArtifact(exe);
 

@@ -6,27 +6,39 @@ Swen is an experimental compositor aimed at providing native vector-based render
 
 ## Building
 
-### SDL renderer backend (default)
+### Supported Platform (Current)
+
+Swen is **Linux-first** right now.
+
+- **Supported (now):** Linux (SDL2 window + OpenGL context) with **Skia Ganesh (OpenGL)** rendering.
+- **Not supported (yet):** Windows/macOS (not tested; expect follow-up work for platform-specific GL/EGL details).
+
+### Skia GPU backend (OpenGL) (only backend)
 
 ```sh
 zig build run
 ```
 
-### Skia GPU backend (OpenGL)
-
-This backend uses SDL2 for windowing and an OpenGL context, then renders via Skia Ganesh.
+This uses SDL2 for windowing/events and an OpenGL **3.3 core** context, then renders via Skia Ganesh.
 
 You must provide a Skia build (headers + library) via build options:
 
 ```sh
-zig build run -Dbackend=skia_gl -Dskia_root=/path/to/skia -Dskia_lib=/path/to/libskia.a
+zig build run -Dskia_root=/path/to/skia -Dskia_lib=/path/to/libskia.a
 ```
 
 ## Premise
 
 Swen is inspired by the NeWS operating system and informed by modern UI frameworks like Flutter. By offloading graphics runtime from the app to the compositor, native apps no longer need their own graphics runtime or frame loop. Since rendering for most UI only needs to happen upon state change, a system of caching and diffing should allow noticeable resource efficiency compared to X11 or Wayland. 
 
-The backend takes a hybrid approach: **the CPU does scheduling/allocation**, and the GPU does high-throughput pixel work. Inspired by Vello's hybrid mode work, the long-term direction is **tile-based rendering** (bin + sort + merge tile work, cache aggressively, and redraw only dirty tiles) with **bounded GPU memory** (flush in chunks rather than failing on overflow). Pathfinder can be used as a pragmatic bootstrap backend while Swen's compositor-internal IR and tile scheduler mature. If you need more flexibility, or you want to use a non-native app, the compositor can render it as a Wayland surface treated like an opaque texture. 
+The backend takes a hybrid approach: **the CPU does scheduling/allocation**, and the GPU does high-throughput pixel work. Inspired by Vello's hybrid mode work, the long-term direction is **tile-based rendering** (bin + sort + merge tile work, cache aggressively, and redraw only dirty tiles) with **bounded GPU memory** (flush in chunks rather than failing on overflow).
+
+## Current Scope (v0)
+
+- **Native apps first:** markup + patch ops drive a retained scene; apps do not run their own renderer or frame loop.
+- **Single backend:** Skia Ganesh (OpenGL) for now.
+- **Host/harness:** SDL2 is used for window creation + input/events + GL context while the core scene/IR/dirtiness model solidifies.
+- **Later milestone:** hosting legacy apps as opaque Wayland surfaces (Wayland server + texture import/composite) after native apps are working.
 
 
 ## Architecture
