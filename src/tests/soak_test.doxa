@@ -1,0 +1,54 @@
+# The promise the whole design makes: a scene at its working size, changing on
+# every frame, does not make the process grow.
+
+module host from "../host.zig"
+module markup from "../markup.doxa"
+module patch from "../patch.doxa"
+module paint from "../paint.doxa"
+import Scene from "../scene.doxa"
+import Screen from "../frame.doxa"
+import process from @std()
+
+function residentKb() returns int {
+    const run_ is process.execCapture("awk '/VmRSS/ \{print $2\}' /proc/$PPID/status") as process.Run else {
+        @panic("cannot read memory use")
+    }
+    return @int(run_.stdout)
+}
+
+function frameOf(^s :: Scene, ^screen :: Screen, root :: int, i :: int) {
+    const errors is patch.apply(^s, 1, [
+        patch.setText("clock", "frame {i} of a long running session"),
+        patch.setPosition("box", @float(i % 200), 40.0),
+        patch.replaceChildren("list", "rect \{ size (10, 10) background (9, 9, 9, 255) \} text \{ id row body \"row {i}\" \}"),
+    ])
+    @assert(@length(errors) == 0, "{errors}")
+    paint.refresh(^s, ^screen, root, 320.0, 200.0)
+}
+
+public function run() {
+    var s is Scene.new()
+    var screen is Screen.new()
+    const doc is markup.load(^s, "root \{
+        system \{ app \{ id one size (320, 200) nodes [
+            text \{ id clock \} rect \{ id box size (20, 20) \} container \{ id list position (0, 80) \}
+        ] \} \}
+        desktop \{ size (320, 200) \}
+    \}", 320, 200)
+    @assert(doc.error == "", doc.error)
+    @assert(host.canvasOpen(320, 200), "canvas")
+
+    for i while i < 2000 do i += 1 {
+        frameOf(^s, ^screen, doc.root, i)
+    }
+    const before is residentKb()
+    const slots is s.slots()
+    for i while i < 30000 do i += 1 {
+        frameOf(^s, ^screen, doc.root, i)
+    }
+    const after is residentKb()
+    @print("  30000 frames: resident {before} -> {after} KB, {slots} slots, {s.textCapacity()} text bytes\n")
+    @assert(s.slots() == slots, "slots grew")
+    @assert(s.textCapacity() < 1024, "text pool grew")
+    @assert(after - before < 1024, "memory grew by {after - before} KB")
+}

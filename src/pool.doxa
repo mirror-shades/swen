@@ -1,0 +1,96 @@
+# Text storage for the retained scene.
+#
+# A Doxa arena frees nothing until its block ends, so a string stored into a
+# long-lived struct keeps the string it replaced alive as well. The pool avoids
+# that: every run of text is bytes in one array, written in place. When the
+# array fills, live runs are slid together; it only grows when more than half
+# of it is live, so its size follows the text it holds, never its history.
+
+public struct TextPool {
+    bytes :: byte[],
+    off :: int[],
+    len :: int[],
+    used :: int,
+
+    # Adds an empty run and returns its index.
+    public method addRun() returns int {
+        @push(this.off, 0)
+        @push(this.len, 0)
+        return @length(this.off) - 1
+    }
+
+    public method set(run :: int, text :: string) {
+        const n is @length(text)
+        this.len[run] is 0
+        if n == 0 then return
+        if this.used + n > @length(this.bytes) then this.reserve(n)
+        const src is @unpack(text)
+        const base is this.used
+        for i while i < n do i += 1 {
+            this.bytes[base + i] is src[i]
+        }
+        this.off[run] is base
+        this.len[run] is n
+        this.used is base + n
+    }
+
+    # The run as a string in the caller's arena.
+    public method get(run :: int) returns string {
+        if this.len[run] == 0 then return ""
+        return @pack(@slice(this.bytes, this.off[run], this.len[run]))
+    }
+
+    public method size(run :: int) returns int {
+        return this.len[run]
+    }
+
+    public method equals(run :: int, text :: string) returns tetra {
+        if this.len[run] != @length(text) then return false
+        return this.get(run) == text
+    }
+
+    public method capacity() returns int {
+        return @length(this.bytes)
+    }
+
+    # Makes room for `n` more bytes: slides live runs together, then grows if
+    # they would still fill more than half the array.
+    method reserve(n :: int) {
+        var live is 0
+        each l in this.len {
+            live += l
+        }
+        const packed :: byte[] is this.livePacked()
+        for i while i < live do i += 1 {
+            this.bytes[i] is packed[i]
+        }
+        var next is 0
+        for r while r < @length(this.len) do r += 1 {
+            if this.len[r] > 0 then {
+                this.off[r] is next
+                next += this.len[r]
+            }
+        }
+        this.used is live
+
+        const wanted is (live + n) * 2
+        if wanted > @length(this.bytes) then {
+            for k is @length(this.bytes) while k < wanted do k += 1 {
+                @push(this.bytes, 0x00)
+            }
+        }
+    }
+
+    # Every live run's bytes, in run order.
+    method livePacked() returns byte[] {
+        var out :: byte[] is []
+        for r while r < @length(this.len) do r += 1 {
+            const start is this.off[r]
+            const stop is start + this.len[r]
+            for i is start while i < stop do i += 1 {
+                @push(out, this.bytes[i])
+            }
+        }
+        return out
+    }
+}

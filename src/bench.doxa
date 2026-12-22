@@ -1,0 +1,122 @@
+# How long a frame takes, by what is in it. The figures in rendering.md are this
+# program's; close other programs before comparing with them.
+#
+#   full     everything is repainted
+#   small    one 20 pixel box, away from everything else, is repainted
+#   layout   nothing is: what building a frame and comparing it costs
+
+module host from "./host.zig"
+module paint from "./paint.doxa"
+import Scene, Kind, NONE, rgba from "./scene.doxa"
+import Screen from "./frame.doxa"
+import time from @std()
+
+const W is 1280.0
+const H is 720.0
+const ITEMS is 1000
+
+enum Item { Square, Rounded, Text, Clipped, Faded, Group }
+
+function add(^s :: Scene, kind :: Kind, parent :: int, x :: float, y :: float, w :: float, h :: float, color :: int) returns int {
+    const n is s.create(kind, 0)
+    s.setPosition(n, x, y)
+    if kind != .Text then s.setSize(n, w, h)
+    s.setFill(n, color)
+    if parent != NONE then s.insert(parent, n, -1)
+    return n
+}
+
+function addItem(^s :: Scene, root :: int, item :: Item, i :: int) {
+    # Clear of the corner that the small repaint uses.
+    const x is @float((i * 37) % 1180)
+    const y is @float((i * 53) % 640) + 40.0
+    const color is rgba((i * 40) % 256, 120, 200, 255)
+    match item {
+        .Square then {
+            add(^s, .Rect, root, x, y, 80.0, 24.0, color)
+        },
+        .Rounded then {
+            const box is add(^s, .Rect, root, x, y, 80.0, 24.0, color)
+            s.setRadius(box, 6.0)
+        },
+        .Text then {
+            const label is add(^s, .Text, root, x, y, 0.0, 0.0, 0)
+            s.setBody(label, "Label {i % 100}")
+        },
+        .Clipped then {
+            const pane is add(^s, .Rect, root, x, y, 80.0, 24.0, 0)
+            s.setRadius(pane, 6.0)
+            s.setClip(pane, true)
+            add(^s, .Rect, pane, 0.0, 0.0, 80.0, 24.0, color)
+        },
+        .Faded then {
+            const box is add(^s, .Rect, root, x, y, 80.0, 24.0, color)
+            s.setOpacity(box, 0.5)
+        },
+        .Group then {
+            const pair is add(^s, .Container, root, x, y, 0.0, 0.0, 0)
+            s.setOpacity(pair, 0.5)
+            add(^s, .Rect, pair, 0.0, 0.0, 60.0, 24.0, color)
+            add(^s, .Rect, pair, 20.0, 4.0, 60.0, 20.0, rgba(200, 90, 90, 255))
+        },
+    }
+}
+
+# The middle of a list of times, in microseconds.
+function median(times :: int[]) returns int {
+    var sorted :: int[] is []
+    each t in times {
+        @push(sorted, t)
+        var i is @length(sorted) - 1
+        while i > 0 {
+            if sorted[i - 1] <= t then break
+            sorted[i] is sorted[i - 1]
+            i -= 1
+        }
+        sorted[i] is t
+    }
+    return sorted[@length(sorted) // 2] // 1000
+}
+
+function measure(name :: string, item :: Item) {
+    var s is Scene.new()
+    var screen is Screen.new()
+    const root is add(^s, .Rect, NONE, 0.0, 0.0, W, H, rgba(40, 50, 60, 255))
+    for i while i < ITEMS do i += 1 {
+        addItem(^s, root, item, i)
+    }
+    const dot is add(^s, .Rect, root, 4.0, 4.0, 20.0, 20.0, 255)
+    if not host.canvasOpen(1280, 720) then @panic("cannot make a canvas")
+    paint.refresh(^s, ^screen, root, W, H)
+
+    var full :: int[] is []
+    for i while i < 31 do i += 1 {
+        s.touch(root)
+        const began is time.monotonic()
+        paint.refresh(^s, ^screen, root, W, H)
+        @push(full, time.monotonic() - began)
+    }
+    var small :: int[] is []
+    for i while i < 101 do i += 1 {
+        s.setFill(dot, rgba(i, 0, 0, 255))
+        const began is time.monotonic()
+        paint.refresh(^s, ^screen, root, W, H)
+        @push(small, time.monotonic() - began)
+    }
+    var layout :: int[] is []
+    for i while i < 101 do i += 1 {
+        const began is time.monotonic()
+        paint.refresh(^s, ^screen, root, W, H)
+        @push(layout, time.monotonic() - began)
+    }
+    if not host.canvasOk() then @panic("cairo reported an error")
+    @print("{name}: full {median(full)} us, small {median(small)} us, layout {median(layout)} us\n")
+}
+
+@print("{ITEMS} of each on a 1280x720 canvas, median times\n")
+measure("square boxes", .Square)
+measure("rounded boxes", .Rounded)
+measure("text labels", .Text)
+measure("boxes in rounded clips", .Clipped)
+measure("translucent boxes", .Faded)
+measure("translucent groups of two", .Group)

@@ -1,0 +1,255 @@
+# swen: command line and event loop.
+
+module host from "./host.zig"
+module markup from "./markup.doxa"
+module paint from "./paint.doxa"
+import Scene, NONE from "./scene.doxa"
+import Frame, Screen from "./frame.doxa"
+import file, io, process, time from @std()
+
+const USAGE is "usage: swen <command> [options]
+
+commands:
+  check <file.swen>                  validate a markup file
+  dump  <file.swen>                  print the scene tree with its bounds
+  shot  <file.swen> <out.png>        draw one frame to an image
+  run   [file.swen] [--stats]        open a window (default: root.swen)
+
+options:
+  --size WxH    the screen size markup sees (default: 1280x720; run: the display)
+  --stats       print a line for every frame drawn
+
+in the window: r reloads the file, escape quits
+"
+
+struct Options {
+    public command :: string,
+    public files :: string[],
+    public width :: int,
+    public height :: int,
+    public stats :: tetra,
+}
+
+function fail(message :: string) {
+    io.eprintln("swen: {message}")
+    @exit(1)
+}
+
+function digits(text :: string) returns int {
+    if @length(text) == 0 or @length(text) > 5 then return 0
+    each c in text {
+        if c < "0" or c > "9" then return 0
+    }
+    return @int(text)
+}
+
+function readOptions() returns Options {
+    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false }
+    const args is process.args()
+    var i is 1
+    while i < @length(args) {
+        const arg is args[i]
+        if arg == "--stats" then {
+            o.stats is true
+        } else if arg == "--size" then {
+            i += 1
+            const size is if i < @length(args) then args[i] else ""
+            const x is @find(size, "x")
+            if x > 0 then {
+                o.width is digits(@slice(size, 0, x))
+                o.height is digits(@slice(size, x + 1, @length(size) - x - 1))
+            }
+            if o.width == 0 or o.height == 0 then fail("--size needs a size such as 1280x720")
+        } else if @slice(arg, 0, 1) == "-" and arg != "--help" then {
+            fail("unknown option '{arg}'")
+        } else if o.command == "" then {
+            o.command is arg
+        } else {
+            @push(o.files, arg)
+        }
+        i += 1
+    }
+    return o
+}
+
+function read(path :: string) returns string {
+    const source is file.read(path)
+    source as string then {
+        return source
+    } else {
+        fail("cannot read {path}: {source}")
+    }
+    return ""
+}
+
+# What is wrong with a file, or "". The scene it builds to find out dies here.
+function problem(path :: string, width :: int, height :: int) returns string {
+    if not file.isFile(path) then return "cannot read {path}"
+    var scene is Scene.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    if doc.error == "" then return ""
+    return "{path}:{doc.error}"
+}
+
+function openCanvas(width :: float, height :: float) {
+    if not host.canvasOpen(@int(width), @int(height)) then fail("cannot make a {width} by {height} canvas")
+}
+
+function dump(path :: string, width :: int, height :: int) {
+    var scene is Scene.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    paint.measure(^scene)
+    var frame :: Frame
+    frame.build(^scene, doc.root, scene.w[doc.desktop], scene.h[doc.desktop])
+    dumpNode(^scene, ^frame, doc.root, 0)
+}
+
+function dumpNode(^scene :: Scene, ^frame :: Frame, s :: int, depth :: int) {
+    var line is ""
+    for i while i < depth do i += 1 {
+        @push(line, "  ")
+    }
+    const kind is @string(scene.kind[s])
+    @push(line, @slice(kind, 1, @length(kind) - 1))
+    if scene.id(s) != "" then @push(line, " #{scene.id(s)}")
+    if scene.body(s) != "" then @push(line, " \"{scene.body(s)}\"")
+    @push(line, " owner {scene.owner[s]}")
+    var shown is false
+    for i while i < @length(frame.step) do i += 1 {
+        if frame.step[i] == .Draw and frame.node[i] == s then {
+            shown is true
+            const b is i * 4
+            if frame.box[b + 2] > frame.box[b] then @push(line, "  ({frame.box[b]}, {frame.box[b + 1]}) to ({frame.box[b + 2]}, {frame.box[b + 3]})")
+        }
+    }
+    if not shown then @push(line, "  hidden")
+    @print("{line}\n")
+    var c is scene.first[s]
+    while c != NONE {
+        dumpNode(^scene, ^frame, c, depth + 1)
+        c is scene.next[c]
+    }
+}
+
+function shot(path :: string, out :: string, width :: int, height :: int) {
+    var scene is Scene.new()
+    var screen is Screen.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    const w is scene.w[doc.desktop]
+    const h is scene.h[doc.desktop]
+    openCanvas(w, h)
+    paint.refresh(^scene, ^screen, doc.root, w, h)
+    if not host.savePng(out) then fail("cannot write {out}")
+}
+
+function runWindow(path :: string, o :: Options) {
+    if not host.displayOpen() then fail("cannot open a display: {host.displayError()}")
+    var width is if o.width > 0 then o.width else host.displayWidth()
+    var height is if o.height > 0 then o.height else host.displayHeight()
+    const first is problem(path, width, height)
+    if first != "" then fail(first)
+
+    var opened is false
+    var running is true
+    # One turn of this loop is one loaded document. Its arena holds the retained
+    # scene, and a reload drops all of it at once.
+    while running {
+        var scene is Scene.new()
+        var screen is Screen.new()
+        const doc is markup.load(^scene, read(path), width, height)
+        if doc.error != "" then fail("{path}:{doc.error}")
+        const w is scene.w[doc.desktop]
+        const h is scene.h[doc.desktop]
+        if not opened then {
+            if not host.windowOpen(@int(w), @int(h)) then fail("cannot open a window: {host.displayError()}")
+            opened is true
+        }
+        openCanvas(w, h)
+
+        var frames is 0
+        var current is true
+        # One turn of this loop is one event. Whatever handling it allocates is
+        # gone before the next, and with nothing to do it sleeps.
+        while current {
+            if scene.dirty then {
+                const began is time.monotonic()
+                const damage is paint.refresh(^scene, ^screen, doc.root, w, h)
+                for d while d < @length(damage) do d += 4 {
+                    host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+                }
+                if @length(damage) > 0 then host.present()
+                frames += 1
+                if o.stats then {
+                    const us is (time.monotonic() - began) // 1000
+                    @print("frame {frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
+                }
+            }
+
+            const event is host.waitEvent()
+            if event == 1 then {
+                running is false
+                current is false
+            } else if event == 2 then {
+                press(^scene, doc.root, w, h)
+            } else if event == 4 then {
+                host.present()
+            } else {
+                var new_w is width
+                var new_h is height
+                if event == 3 then {
+                    new_w is host.eventX()
+                    new_h is host.eventY()
+                }
+                # A file that no longer loads leaves the running scene alone.
+                const wrong is problem(path, new_w, new_h)
+                if wrong == "" then {
+                    width is new_w
+                    height is new_h
+                    current is false
+                } else {
+                    io.eprintln("swen: {wrong}")
+                }
+            }
+        }
+    }
+    host.close()
+}
+
+# Names what was pressed. Delivering it to the owner is the protocol's job.
+function press(^scene :: Scene, root :: int, w :: float, h :: float) {
+    var frame :: Frame
+    frame.build(^scene, root, w, h)
+    const s is frame.hitTest(^scene, @float(host.eventX()), @float(host.eventY()))
+    if s != NONE then @print("press: {scene.kind[s]} #{scene.id(s)} owner {scene.owner[s]}\n")
+}
+
+function main() {
+    const o is readOptions()
+    const files is @length(o.files)
+    const width is if o.width > 0 then o.width else 1280
+    const height is if o.height > 0 then o.height else 720
+
+    if o.command == "run" and files <= 1 then {
+        runWindow(if files == 1 then o.files[0] else "root.swen", o)
+        return
+    }
+    const wanted is if o.command == "shot" then 2 else 1
+    const known is o.command == "check" or o.command == "dump" or o.command == "shot"
+    if not known or files != wanted then {
+        if o.command == "--help" then {
+            @print(USAGE)
+            return
+        }
+        io.eprint(USAGE)
+        @exit(2)
+    }
+
+    const path is o.files[0]
+    const wrong is problem(path, width, height)
+    if wrong != "" then fail(wrong)
+    if o.command == "check" then @print("{path}: ok\n")
+    if o.command == "dump" then dump(path, width, height)
+    if o.command == "shot" then shot(path, o.files[1], width, height)
+}
+
+main()

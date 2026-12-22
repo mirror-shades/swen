@@ -1,0 +1,78 @@
+module markup from "../markup.doxa"
+module patch from "../patch.doxa"
+import Scene, NONE from "../scene.doxa"
+
+const SOURCE is "root \{
+    system \{
+        app \{ id one size (100, 100) nodes [ text \{ id label body \"old\" \} container \{ id list nodes [ rect \{ id a size (1, 1) \} rect \{ id b size (1, 1) \} ] \} ] \}
+        app \{ id two size (100, 100) nodes [ text \{ id secret body \"safe\" \} ] \}
+    \}
+    desktop \{ size (100, 100) \}
+\}"
+
+function childIds(^s :: Scene, node :: int) returns string {
+    var out is ""
+    var c is s.first[node]
+    while c != NONE {
+        @push(out, s.id(c) + " ")
+        c is s.next[c]
+    }
+    return out
+}
+
+function rejects(^s :: Scene, p :: patch.Patch, why :: string) {
+    const before is s.count()
+    const errors is patch.apply(^s, 1, [p])
+    @assert(@length(errors) == 1, "not rejected: {why}")
+    @assert(@find(errors[0], why) >= 0, "wanted {why}, got {errors[0]}")
+    @assert(s.count() == before, "a rejected op left nodes behind: {why}")
+}
+
+public function run() {
+    var s is Scene.new()
+    const doc is markup.load(^s, SOURCE, 100, 100)
+    @assert(doc.error == "", doc.error)
+
+    # a batch applies in order, skipping what is invalid
+    const errors is patch.apply(^s, 1, [
+        patch.setText("label", "first"),
+        patch.setText("missing", "x"),
+        patch.setText("label", "new"),
+        patch.setPosition("label", 3.0, 4.0),
+        patch.setProperty("label", "opacity", "0.25"),
+        patch.setVisibility("list", false),
+    ])
+    @assert(@length(errors) == 1, "{errors}")
+    @assert(errors[0] == "op 1 on 'missing': no such node", errors[0])
+    const label is s.find(1, "label")
+    @assert(s.body(label) == "new" and s.x[label] == 3.0 and s.opacity[label] == 0.25, "ops applied")
+    @assert(not s.visible[s.find(1, "list")], "hidden")
+
+    # apps cannot reach each other
+    rejects(^s, patch.setText("secret", "stolen"), "no such node")
+    rejects(^s, patch.removeNode("two"), "no such node")
+    @assert(s.body(s.find(2, "secret")) == "safe", "untouched")
+
+    # structure
+    const list is s.find(1, "list")
+    @assert(@length(patch.apply(^s, 1, [patch.insertChild("list", 1, "rect \{ id c size (1, 1) \} rect \{ id d size (1, 1) \}")])) == 0, "insert")
+    @assert(childIds(^s, list) == "a c d b ", childIds(^s, list))
+    @assert(@length(patch.apply(^s, 1, [patch.removeNode("c")])) == 0, "remove")
+    @assert(childIds(^s, list) == "a d b ", childIds(^s, list))
+    @assert(@length(patch.apply(^s, 1, [patch.replaceChildren("list", "rect \{ id b size (2, 2) \}")])) == 0, "replace may reuse ids")
+    @assert(childIds(^s, list) == "b " and s.w[s.find(1, "b")] == 2.0, "replaced")
+
+    # invalid ops change nothing
+    rejects(^s, patch.replaceChildren("list", "rect \{ id x size (2, 2) \} oops"), "unknown node 'oops'")
+    @assert(childIds(^s, list) == "b " and s.find(1, "b") != NONE, "children restored")
+    rejects(^s, patch.insertChild("list", 0, "rect \{ id label size (2, 2) \}"), "already used")
+    rejects(^s, patch.insertChild("label", 0, "rect \{ size (2, 2) \}"), "no children")
+    rejects(^s, patch.removeNode("one"), "own root")
+    rejects(^s, patch.setSize("b", -1.0, 1.0), "negative")
+    rejects(^s, patch.setPosition("b", 1.0 / 0.0, 1.0), "out of range")
+    rejects(^s, patch.setText("b", "x"), "not a text node")
+    rejects(^s, patch.setBackground("b", -1), "not a color")
+    rejects(^s, patch.setTransform("b", [1.0]), "not a transform")
+    rejects(^s, patch.setProperty("b", "nonsense", "1"), "unknown property")
+    rejects(^s, patch.setProperty("b", "z", "1 2"), "unexpected text")
+}

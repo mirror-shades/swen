@@ -1,0 +1,173 @@
+import Scene, NONE, DESKTOP from "../scene.doxa"
+import Frame, Screen, Step from "../frame.doxa"
+
+function boxOf(^f :: Frame, s :: int) returns float[] {
+    for i while i < @length(f.step) do i += 1 {
+        if f.step[i] == .Draw and f.node[i] == s then return @slice(f.box, i * 4, 4)
+    }
+    return []
+}
+
+function same(a :: float[], b :: float[]) returns tetra {
+    if @length(a) != @length(b) then return false
+    each v at i in a {
+        if v != b[i] then return false
+    }
+    return true
+}
+
+function expectBox(^scene :: Scene, root :: int, s :: int, wanted :: float[], what :: string) {
+    var f :: Frame
+    f.build(^scene, root, 200.0, 200.0)
+    const got is boxOf(^f, s)
+    @assert(same(got, wanted), "{what}: {got}")
+}
+
+function hitAt(^scene :: Scene, root :: int, x :: float, y :: float) returns int {
+    var f :: Frame
+    f.build(^scene, root, 200.0, 200.0)
+    return f.hitTest(^scene, x, y)
+}
+
+function step(^scene :: Scene, ^screen :: Screen, root :: int) returns float[] {
+    var f :: Frame
+    f.build(^scene, root, 200.0, 200.0)
+    const damage is screen.advance(^f, scene.slots(), 200.0, 200.0)
+    scene.settle()
+    return damage
+}
+
+# The bounds of the first Layer or Clip a node opens.
+function groupOf(^f :: Frame, s :: int, open :: Step) returns float[] {
+    for i while i < @length(f.step) do i += 1 {
+        if f.step[i] == open and f.node[i] == s then return @slice(f.box, i * 4, 4)
+    }
+    return []
+}
+
+# A group's bounds hold what is drawn inside it, and nothing else.
+function groups() {
+    var s is Scene.new()
+    const root is s.create(.Container, DESKTOP)
+    const outer is s.create(.Container, DESKTOP)
+    const pane is s.create(.Rect, DESKTOP)
+    const inner is s.create(.Rect, DESKTOP)
+    const far is s.create(.Rect, DESKTOP)
+    s.insert(root, outer, -1)
+    s.insert(outer, pane, -1)
+    s.insert(pane, inner, -1)
+    s.insert(root, far, -1)
+    s.setOpacity(outer, 0.5)
+    s.setPosition(pane, 20.0, 20.0)
+    s.setSize(pane, 40.0, 40.0)
+    s.setClip(pane, true)
+    s.setPosition(inner, 30.0, 10.0)
+    s.setSize(inner, 90.0, 10.0)
+    s.setPosition(far, 150.0, 150.0)
+    s.setSize(far, 10.0, 10.0)
+
+    var f :: Frame
+    f.build(^s, root, 200.0, 200.0)
+    const clip is groupOf(^f, pane, .Clip)
+    @assert(same(clip, [50.0, 30.0, 60.0, 40.0]), "clip bounds: {clip}")
+    const layer is groupOf(^f, outer, .Layer)
+    @assert(same(layer, [20.0, 20.0, 60.0, 60.0]), "layer bounds: {layer}")
+    for i while i < @length(f.step) do i += 1 {
+        const opens is f.step[i] == .Layer or f.step[i] == .Clip
+        if opens then {
+            const ending is if f.step[i] == .Layer then Step.EndLayer else Step.EndClip
+            const end is f.close[i]
+            @assert(f.step[end] == ending and f.node[end] == f.node[i], "step {i} ends at its own end")
+        } else {
+            @assert(f.close[i] == NONE, "step {i} opens nothing")
+        }
+    }
+
+    # everything inside is clipped away
+    s.setPosition(inner, 100.0, 100.0)
+    var g :: Frame
+    g.build(^s, root, 200.0, 200.0)
+    const none is groupOf(^g, pane, .Clip)
+    @assert(same(none, [0.0, 0.0, 0.0, 0.0]), "empty clip bounds: {none}")
+}
+
+public function run() {
+    groups()
+    var s is Scene.new()
+    const root is s.create(.Container, DESKTOP)
+    const tilt is s.create(.Transform, DESKTOP)
+    const a is s.create(.Rect, DESKTOP)
+    const b is s.create(.Rect, DESKTOP)
+    s.insert(root, tilt, -1)
+    s.insert(tilt, a, -1)
+    s.insert(root, b, -1)
+    s.setPosition(tilt, 10.0, 20.0)
+    s.setMatrix(tilt, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    s.setPosition(a, 5.0, 5.0)
+    s.setSize(a, 10.0, 10.0)
+    s.setPosition(b, 100.0, 100.0)
+    s.setSize(b, 20.0, 20.0)
+
+    # positions and transforms compose
+    expectBox(^s, root, a, [20.0, 30.0, 40.0, 50.0], "scaled child")
+
+    # a clipping node cuts its children, not itself
+    const frame_ is s.create(.Rect, DESKTOP)
+    const inner is s.create(.Rect, DESKTOP)
+    s.insert(root, frame_, -1)
+    s.insert(frame_, inner, -1)
+    s.setPosition(frame_, 60.0, 0.0)
+    s.setSize(frame_, 20.0, 20.0)
+    s.setClip(frame_, true)
+    s.setPosition(inner, 10.0, 10.0)
+    s.setSize(inner, 50.0, 50.0)
+    expectBox(^s, root, inner, [70.0, 10.0, 80.0, 20.0], "clipped child")
+    @assert(hitAt(^s, root, 75.0, 15.0) == inner, "hit inside the clip")
+    @assert(hitAt(^s, root, 85.0, 25.0) == NONE, "no hit outside the clip")
+
+    # damage: everything, then nothing, then old and new places
+    var screen is Screen.new()
+    @assert(@length(step(^s, ^screen, root)) > 0, "first frame")
+    @assert(@length(step(^s, ^screen, root)) == 0, "no change, no damage")
+    s.setPosition(b, 150.0, 100.0)
+    const moved is step(^s, ^screen, root)
+    @assert(same(moved, [99.0, 99.0, 122.0, 122.0, 149.0, 99.0, 172.0, 122.0]), "move: {moved}")
+    s.setFill(b, 255)
+    @assert(@length(step(^s, ^screen, root)) == 4, "recolor damages one place")
+    s.setPosition(tilt, 11.0, 20.0)
+    @assert(@length(step(^s, ^screen, root)) == 4, "moving a parent damages its child, merged")
+    s.setVisible(b, false)
+    @assert(@length(step(^s, ^screen, root)) == 4, "hiding damages the old place")
+    s.setFill(b, 254)
+    @assert(@length(step(^s, ^screen, root)) == 0, "changing a hidden node shows nothing")
+    s.remove(frame_)
+    const gone is step(^s, ^screen, root)
+    @assert(same(gone, [59.0, 0.0, 82.0, 22.0]), "removal: {gone}")
+
+    # z decides the top; equal z keeps document order
+    const c is s.create(.Rect, DESKTOP)
+    const d is s.create(.Rect, DESKTOP)
+    s.insert(root, c, -1)
+    s.insert(root, d, -1)
+    s.setSize(c, 10.0, 10.0)
+    s.setSize(d, 10.0, 10.0)
+    @assert(hitAt(^s, root, 5.0, 5.0) == d, "later is on top")
+    s.setZ(c, 1)
+    @assert(hitAt(^s, root, 5.0, 5.0) == c, "higher z is on top")
+    s.setHittable(c, false)
+    @assert(hitAt(^s, root, 5.0, 5.0) == d, "hittest false is passed through")
+
+    # rotated by 45 degrees: the corner of the bounds is not the node
+    s.remove(c)
+    s.remove(d)
+    s.setMatrix(tilt, 0.7071, 0.7071, -0.7071, 0.7071, 0.0, 0.0)
+    s.setPosition(tilt, 50.0, 50.0)
+    s.setPosition(a, 0.0, 0.0)
+    s.setSize(a, 20.0, 20.0)
+    @assert(hitAt(^s, root, 50.0, 64.0) == a, "inside the diamond")
+    @assert(hitAt(^s, root, 38.0, 51.0) == NONE, "corner of its bounds")
+
+    # a singular transform shows nothing and hits nothing
+    s.setMatrix(tilt, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    @assert(hitAt(^s, root, 50.0, 50.0) == NONE, "singular")
+}

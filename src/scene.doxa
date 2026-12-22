@@ -1,0 +1,451 @@
+# The retained scene: the only state that outlives a frame.
+#
+# It is laid out for Doxa's arenas. Every property is a scalar in an array
+# indexed by node slot, so a change is a write in place and allocates nothing.
+# Children are linked through slot indices, not held in an array per node, and
+# a removed node's slot goes on a free list. A scene that has reached its
+# working size stops allocating, however long it runs.
+#
+# Pass a scene with `^`. By value, a function that also writes through another
+# `^` parameter would be given a copy of all of it.
+
+import TextPool from "./pool.doxa"
+
+public enum Kind { Free, Container, Rect, Transform, Text }
+
+public const NONE is -1
+
+# Owner of the desktop's own nodes. Apps are numbered from 1.
+public const DESKTOP is 0
+
+const GENERATION is 1048576
+
+# Coordinates, sizes and matrix entries beyond this are refused at the door, so
+# no later arithmetic can overflow.
+public const LIMIT is 1000000.0
+
+public struct Scene {
+    public kind :: Kind[],
+    public owner :: int[],
+    generation :: int[],
+
+    public parent :: int[],
+    public first :: int[],
+    public last :: int[],
+    public prev :: int[],
+    public next :: int[],
+
+    public x :: float[],
+    public y :: float[],
+    public w :: float[],
+    public h :: float[],
+    # Six per node: a, b, c, d, e, f, with x' = a*x + c*y + e, y' = b*x + d*y + f.
+    public matrix :: float[],
+    public opacity :: float[],
+    public radius :: float[],
+    public z :: int[],
+    # 0xRRGGBBAA
+    public fill :: int[],
+    public ink :: int[],
+    public text_size :: float[],
+    public visible :: tetra[],
+    public clip :: tetra[],
+    public hittable :: tetra[],
+
+    # Set by any change that alters how the node looks; cleared once drawn.
+    public touched :: tetra[],
+    # Set when a text node's size must be measured again.
+    public unmeasured :: tetra[],
+
+    # Two runs per slot: the body, then the id.
+    text :: TextPool,
+
+    # Ids by hash: each bucket heads a chain of slots linked through `id_next`.
+    # There are always at least as many buckets as ids.
+    buckets :: int[],
+    id_next :: int[],
+    id_hash :: int[],
+    ids :: int,
+
+    free_head :: int,
+    live :: int,
+    public dirty :: tetra,
+
+    public function new() returns Scene {
+        var pool :: TextPool
+        return $Scene {
+            kind is [], owner is [], generation is [],
+            parent is [], first is [], last is [], prev is [], next is [],
+            x is [], y is [], w is [], h is [], matrix is [],
+            opacity is [], radius is [], z is [],
+            fill is [], ink is [], text_size is [],
+            visible is [], clip is [], hittable is [],
+            touched is [], unmeasured is [],
+            text is pool,
+            buckets is [], id_next is [], id_hash is [], ids is 0,
+            free_head is -1, live is 0, dirty is false,
+        }
+    }
+
+    # ---- slots
+
+    # Slots ever used, live or free: the bound for a loop over nodes.
+    public method slots() returns int {
+        return @length(this.kind)
+    }
+
+    public method count() returns int {
+        return this.live
+    }
+
+    public method textCapacity() returns int {
+        return this.text.capacity()
+    }
+
+    # A reference that stays safe to hold after the node is gone.
+    public method handle(slot :: int) returns int {
+        return this.generation[slot] * GENERATION + slot
+    }
+
+    # The slot a handle names, or NONE if that node was removed.
+    public method resolve(h :: int) returns int {
+        if h < 0 then return NONE
+        const slot is h % GENERATION
+        if slot >= this.slots() then return NONE
+        if this.kind[slot] == .Free then return NONE
+        if this.generation[slot] != h // GENERATION then return NONE
+        return slot
+    }
+
+    public method create(kind :: Kind, owner :: int) returns int {
+        if this.free_head == NONE then this.grow()
+        const s is this.free_head
+        this.free_head is this.next[s]
+
+        this.kind[s] is kind
+        this.owner[s] is owner
+        this.parent[s] is NONE
+        this.first[s] is NONE
+        this.last[s] is NONE
+        this.prev[s] is NONE
+        this.next[s] is NONE
+        this.x[s] is 0.0
+        this.y[s] is 0.0
+        this.w[s] is 0.0
+        this.h[s] is 0.0
+        for i while i < 6 do i += 1 {
+            this.matrix[s * 6 + i] is if i == 0 or i == 3 then 1.0 else 0.0
+        }
+        this.opacity[s] is 1.0
+        this.radius[s] is 0.0
+        this.z[s] is 0
+        this.fill[s] is 0
+        this.ink[s] is 255
+        this.text_size[s] is 16.0
+        this.visible[s] is true
+        this.clip[s] is false
+        this.hittable[s] is true
+        this.unmeasured[s] is kind == .Text
+        this.live += 1
+        this.touch(s)
+        return s
+    }
+
+    method grow() {
+        const s is @length(this.kind)
+        @push(this.kind, Kind.Free)
+        @push(this.owner, 0)
+        @push(this.generation, 0)
+        @push(this.parent, NONE)
+        @push(this.first, NONE)
+        @push(this.last, NONE)
+        @push(this.prev, NONE)
+        @push(this.next, this.free_head)
+        @push(this.x, 0.0)
+        @push(this.y, 0.0)
+        @push(this.w, 0.0)
+        @push(this.h, 0.0)
+        for i while i < 6 do i += 1 {
+            @push(this.matrix, 0.0)
+        }
+        @push(this.opacity, 1.0)
+        @push(this.radius, 0.0)
+        @push(this.z, 0)
+        @push(this.fill, 0)
+        @push(this.ink, 0)
+        @push(this.text_size, 0.0)
+        @push(this.visible, true)
+        @push(this.clip, false)
+        @push(this.hittable, true)
+        @push(this.touched, false)
+        @push(this.unmeasured, false)
+        @push(this.id_next, NONE)
+        @push(this.id_hash, 0)
+        this.text.addRun()
+        this.text.addRun()
+        this.free_head is s
+    }
+
+    # ---- tree
+
+    public method isInside(node :: int, ancestor :: int) returns tetra {
+        var at_ is node
+        while at_ != NONE {
+            if at_ == ancestor then return true
+            at_ is this.parent[at_]
+        }
+        return false
+    }
+
+    # Puts `child` before the parent's child number `index`; past the end, or
+    # with a negative index, last. False if that would make a cycle.
+    public method insert(parent :: int, child :: int, index :: int) returns tetra {
+        if this.isInside(parent, child) then return false
+        this.detach(child)
+
+        var before is NONE
+        if index >= 0 then {
+            before is this.first[parent]
+            for i while i < index and before != NONE do i += 1 {
+                before is this.next[before]
+            }
+        }
+        const after is if before == NONE then this.last[parent] else this.prev[before]
+
+        this.parent[child] is parent
+        this.next[child] is before
+        this.prev[child] is after
+        if after == NONE then this.first[parent] is child else this.next[after] is child
+        if before == NONE then this.last[parent] is child else this.prev[before] is child
+        this.touch(child)
+        return true
+    }
+
+    public method detach(s :: int) {
+        const p is this.parent[s]
+        if p == NONE then return
+        const before is this.prev[s]
+        const after is this.next[s]
+        if before == NONE then this.first[p] is after else this.next[before] is after
+        if after == NONE then this.last[p] is before else this.prev[after] is before
+        this.parent[s] is NONE
+        this.prev[s] is NONE
+        this.next[s] is NONE
+        this.dirty is true
+    }
+
+    # Removes a node and everything under it.
+    public method remove(s :: int) {
+        this.detach(s)
+        this.release(s)
+    }
+
+    method release(s :: int) {
+        var c is this.first[s]
+        while c != NONE {
+            const following is this.next[c]
+            this.release(c)
+            c is following
+        }
+        this.setId(s, "")
+        this.text.set(s * 2, "")
+        this.kind[s] is Kind.Free
+        this.generation[s] += 1
+        this.next[s] is this.free_head
+        this.free_head is s
+        this.live -= 1
+        this.dirty is true
+    }
+
+    # ---- text and ids
+
+    public method body(s :: int) returns string {
+        return this.text.get(s * 2)
+    }
+
+    public method id(s :: int) returns string {
+        return this.text.get(s * 2 + 1)
+    }
+
+    public method setId(s :: int, id :: string) {
+        if this.text.size(s * 2 + 1) > 0 then this.unlinkId(s)
+        this.text.set(s * 2 + 1, id)
+        if id == "" then return
+        this.id_hash[s] is hashId(this.owner[s], id)
+        this.ids += 1
+        if this.ids > @length(this.buckets) then this.growBuckets()
+        else this.linkId(s)
+    }
+
+    # The owner's node with this id, or NONE. Ids are unique per owner only.
+    public method find(owner :: int, id :: string) returns int {
+        if id == "" or @length(this.buckets) == 0 then return NONE
+        const hash is hashId(owner, id)
+        var s is this.buckets[hash % @length(this.buckets)]
+        while s != NONE {
+            if this.id_hash[s] == hash and this.owner[s] == owner then {
+                if this.text.equals(s * 2 + 1, id) then return s
+            }
+            s is this.id_next[s]
+        }
+        return NONE
+    }
+
+    method linkId(s :: int) {
+        const b is this.id_hash[s] % @length(this.buckets)
+        this.id_next[s] is this.buckets[b]
+        this.buckets[b] is s
+    }
+
+    method unlinkId(s :: int) {
+        const b is this.id_hash[s] % @length(this.buckets)
+        this.ids -= 1
+        if this.buckets[b] == s then {
+            this.buckets[b] is this.id_next[s]
+            return
+        }
+        var at_ is this.buckets[b]
+        while this.id_next[at_] != s {
+            at_ is this.id_next[at_]
+        }
+        this.id_next[at_] is this.id_next[s]
+    }
+
+    # Doubles the buckets and links every id again.
+    method growBuckets() {
+        const wanted is if @length(this.buckets) == 0 then 16 else @length(this.buckets) * 2
+        while @length(this.buckets) < wanted {
+            @push(this.buckets, NONE)
+        }
+        for b while b < wanted do b += 1 {
+            this.buckets[b] is NONE
+        }
+        for s while s < @length(this.kind) do s += 1 {
+            if this.text.size(s * 2 + 1) > 0 then this.linkId(s)
+        }
+    }
+
+    # ---- properties. Setting a value a node already has changes nothing.
+
+    public method touch(s :: int) {
+        this.touched[s] is true
+        this.dirty is true
+    }
+
+    public method setBody(s :: int, text :: string) {
+        if this.text.equals(s * 2, text) then return
+        this.text.set(s * 2, text)
+        this.unmeasured[s] is true
+        this.touch(s)
+    }
+
+    public method setTextSize(s :: int, size :: float) {
+        if this.text_size[s] == size then return
+        this.text_size[s] is size
+        this.unmeasured[s] is true
+        this.touch(s)
+    }
+
+    # The size the renderer measured for a text node.
+    public method setMeasured(s :: int, w :: float, h :: float) {
+        this.w[s] is w
+        this.h[s] is h
+        this.unmeasured[s] is false
+    }
+
+    public method setPosition(s :: int, x :: float, y :: float) {
+        if this.x[s] == x and this.y[s] == y then return
+        this.x[s] is x
+        this.y[s] is y
+        this.touch(s)
+    }
+
+    public method setSize(s :: int, w :: float, h :: float) {
+        if this.w[s] == w and this.h[s] == h then return
+        this.w[s] is w
+        this.h[s] is h
+        this.touch(s)
+    }
+
+    public method setMatrix(s :: int, a :: float, b :: float, c :: float, d :: float, e :: float, f :: float) {
+        const m is s * 6
+        this.matrix[m] is a
+        this.matrix[m + 1] is b
+        this.matrix[m + 2] is c
+        this.matrix[m + 3] is d
+        this.matrix[m + 4] is e
+        this.matrix[m + 5] is f
+        this.touch(s)
+    }
+
+    public method setFill(s :: int, color :: int) {
+        if this.fill[s] == color then return
+        this.fill[s] is color
+        this.touch(s)
+    }
+
+    public method setInk(s :: int, color :: int) {
+        if this.ink[s] == color then return
+        this.ink[s] is color
+        this.touch(s)
+    }
+
+    public method setOpacity(s :: int, opacity :: float) {
+        if this.opacity[s] == opacity then return
+        this.opacity[s] is opacity
+        this.touch(s)
+    }
+
+    public method setRadius(s :: int, radius :: float) {
+        if this.radius[s] == radius then return
+        this.radius[s] is radius
+        this.touch(s)
+    }
+
+    public method setZ(s :: int, z :: int) {
+        if this.z[s] == z then return
+        this.z[s] is z
+        this.touch(s)
+    }
+
+    public method setVisible(s :: int, visible :: tetra) {
+        if this.visible[s] == visible then return
+        this.visible[s] is visible
+        this.touch(s)
+    }
+
+    public method setClip(s :: int, clip :: tetra) {
+        if this.clip[s] == clip then return
+        this.clip[s] is clip
+        this.touch(s)
+    }
+
+    public method setHittable(s :: int, hittable :: tetra) {
+        this.hittable[s] is hittable
+    }
+
+    # Called once a frame has been made from the current state.
+    public method settle() {
+        for s while s < @length(this.touched) do s += 1 {
+            this.touched[s] is false
+        }
+        this.dirty is false
+    }
+}
+
+public function rgba(r :: int, g :: int, b :: int, a :: int) returns int {
+    return ((r * 256 + g) * 256 + b) * 256 + a
+}
+
+# Whether a number from outside may enter the scene. NaN may not.
+public function inRange(v :: float) returns tetra {
+    return v >= -LIMIT and v <= LIMIT
+}
+
+function hashId(owner :: int, id :: string) returns int {
+    var hash is owner % 65536
+    each b in @unpack(id) {
+        hash is (hash * 257 + b) % 2147483647
+    }
+    return hash
+}

@@ -1,0 +1,41 @@
+# doxa run build.doxa            builds bin/swen
+# doxa run build.doxa -- test    builds and runs the tests
+# doxa run build.doxa -- bench   builds and runs the benchmark
+
+import build, process, host from @std()
+
+# Where the system keeps Cairo, asked of pkg-config.
+function cairoDir(variable :: string) returns string {
+    const run is process.execCaptureArgs("pkg-config", ["--variable=" + variable, "cairo"]) as process.Run else {
+        @panic("pkg-config is needed to find Cairo")
+    }
+    if not run.term.succeeded() then @panic("Cairo's development files are not installed")
+    return @slice(run.stdout, 0, @length(run.stdout) - 1)
+}
+
+# The system's libraries need a newer glibc than Doxa links by default.
+var c is build.Context.new(build.Target.cross(host.arch(), "linux", "gnu.2.38"))
+c.debug is false
+c.optimization is build.Optimization.Speed
+
+const args is process.args()
+const what is if @length(args) > 1 then args[1] else "swen"
+if what != "swen" and what != "test" and what != "bench" then @panic("nothing to build called '{what}'")
+const name is if what == "swen" then "swen" else "swen-{what}"
+const source is if what == "swen" then "src/main.doxa" else "src/{what}.doxa"
+var exe is build.Executable.new(name, source, "bin/{name}")
+exe.include(cairoDir("includedir"))
+exe.libdir(cairoDir("libdir"))
+exe.link(["cairo", "SDL2"])
+c.addArtifact(exe)
+
+const built is build.run(c) as process.Term else {
+    @panic("cannot run the compiler")
+}
+if not built.succeeded() then @exit(1)
+if what != "swen" then {
+    const ran is process.execArgs("bin/{name}", []) as process.Term else {
+        @panic("cannot run bin/{name}")
+    }
+    if not ran.succeeded() then @exit(1)
+}

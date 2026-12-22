@@ -1,0 +1,29 @@
+# All tests, or only those named: bin/swen-test frame patch
+# The random repaint test also runs one seed at a time: bin/swen-test repaint-22
+
+module scene_test from "./tests/scene_test.doxa"
+module frame_test from "./tests/frame_test.doxa"
+module markup_test from "./tests/markup_test.doxa"
+module patch_test from "./tests/patch_test.doxa"
+module paint_test from "./tests/paint_test.doxa"
+module soak_test from "./tests/soak_test.doxa"
+import process from @std()
+
+const args is process.args()
+
+function wanted(name :: string) returns tetra {
+    return @length(args) == 1 or @find(args, name) > 0
+}
+
+if wanted("scene") then { scene_test.run(); @print("scene ok\n") }
+if wanted("index") then { scene_test.idIndex(1000); @print("index ok\n") }
+# Memcheck makes the long one take minutes.
+if wanted("short-index") then { scene_test.idIndex(150); @print("short index ok\n") }
+if wanted("frame") then { frame_test.run(); @print("frame ok\n") }
+if wanted("markup") then { markup_test.run(); @print("markup ok\n") }
+if wanted("patch") then { patch_test.run(); @print("patch ok\n") }
+if wanted("paint") then { paint_test.run(); @print("paint ok\n") }
+each seed in [1, 22, 333, 4444, 55555, 666666] {
+    if wanted("repaint-{seed}") or @find(args, "repaint") > 0 then { paint_test.repaint(seed); @print("repaint {seed} ok\n") }
+}
+if wanted("soak") then { soak_test.run(); @print("soak ok\n") }
