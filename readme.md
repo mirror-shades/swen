@@ -70,11 +70,15 @@ document   one loaded file        scene, screen          dropped on reload
   by index, removed nodes are recycled, and text is bytes in one pool that is
   compacted in place.
 - **Reloading is leaving a block.** The old document goes all at once.
+- **So is shrinking.** An arena cannot give back part of itself. When most of a
+  scene's slots or text are unused, the live nodes move to another scene, the old
+  block ends, and everything is repainted once.
 - **Pass the scene with `^`.** By value, a function that also writes through another
   `^` parameter gets a copy of the whole scene.
 
 The soak test holds the design to this: 30,000 frames that each change text, move a
-node and replace children must not make the process grow.
+node and replace children must not make the process grow. The spike test does the
+same for 100,000 nodes that come and go.
 
 To see what the compiler decided about copies and lifetimes, compile with
 `--emit-memory` and run `doxa report`.

@@ -142,77 +142,122 @@ function shot(path :: string, out :: string, width :: int, height :: int) {
     if not host.savePng(out) then fail("cannot write {out}")
 }
 
+# Why a document's block was left.
+enum Leave { Quit, Load, Move }
+
+# What one document's block hands to the next.
+struct Session {
+    public path :: string,
+    public stats :: tetra,
+    # The size markup sees.
+    public width :: int,
+    public height :: int,
+    public opened :: tetra,
+    public frames :: int,
+    public leave :: Leave,
+    # After a move: the root in the kept scene, and the desktop's size.
+    public root :: int,
+    public w :: float,
+    public h :: float,
+}
+
 function runWindow(path :: string, o :: Options) {
     if not host.displayOpen() then fail("cannot open a display: {host.displayError()}")
-    var width is if o.width > 0 then o.width else host.displayWidth()
-    var height is if o.height > 0 then o.height else host.displayHeight()
+    const width is if o.width > 0 then o.width else host.displayWidth()
+    const height is if o.height > 0 then o.height else host.displayHeight()
     const first is problem(path, width, height)
     if first != "" then fail(first)
 
-    var opened is false
-    var running is true
-    # One turn of this loop is one loaded document. Its arena holds the retained
-    # scene, and a reload drops all of it at once.
-    while running {
-        var scene is Scene.new()
-        var screen is Screen.new()
-        const doc is markup.load(^scene, read(path), width, height)
-        if doc.error != "" then fail("{path}:{doc.error}")
-        const w is scene.w[doc.desktop]
-        const h is scene.h[doc.desktop]
-        if not opened then {
-            if not host.windowOpen(@int(w), @int(h)) then fail("cannot open a window: {host.displayError()}")
-            opened is true
-        }
-        openCanvas(w, h)
-
-        var frames is 0
-        var current is true
-        # One turn of this loop is one event. Whatever handling it allocates is
-        # gone before the next, and with nothing to do it sleeps.
-        while current {
-            if scene.dirty then {
-                const began is time.monotonic()
-                const damage is paint.refresh(^scene, ^screen, doc.root, w, h)
-                for d while d < @length(damage) do d += 4 {
-                    host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
-                }
-                if @length(damage) > 0 then host.present()
-                frames += 1
-                if o.stats then {
-                    const us is (time.monotonic() - began) // 1000
-                    @print("frame {frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
-                }
-            }
-
-            const event is host.waitEvent()
-            if event == 1 then {
-                running is false
-                current is false
-            } else if event == 2 then {
-                press(^scene, doc.root, w, h)
-            } else if event == 4 then {
-                host.present()
-            } else {
-                var new_w is width
-                var new_h is height
-                if event == 3 then {
-                    new_w is host.eventX()
-                    new_h is host.eventY()
-                }
-                # A file that no longer loads leaves the running scene alone.
-                const wrong is problem(path, new_w, new_h)
-                if wrong == "" then {
-                    width is new_w
-                    height is new_h
-                    current is false
-                } else {
-                    io.eprintln("swen: {wrong}")
-                }
-            }
-        }
+    var session is $Session {
+        path is path, stats is o.stats, width is width, height is height,
+        opened is false, frames is 0, leave is Leave.Load, root is NONE, w is 0.0, h is 0.0,
+    }
+    # Only holds nodes on their way from one document's block to the next.
+    var kept is Scene.new()
+    while session.leave != .Quit {
+        runDocument(^session, ^kept)
     }
     host.close()
+}
+
+# Runs one document until it is reloaded or closed, or its scene is worth
+# moving. The scene lives in this function's arena, so returning frees all of
+# it. This is a function, not a loop body, because a loop keeps its arena's
+# memory for the next turn.
+function runDocument(^session :: Session, ^kept :: Scene) {
+    var scene is Scene.new()
+    var screen is Screen.new()
+    if session.leave == .Move then {
+        session.root is kept.moveTo(^scene, session.root)
+    } else {
+        loadDocument(^session, ^scene)
+    }
+    const root is session.root
+    const w is session.w
+    const h is session.h
+
+    # One turn of this loop is one event. Whatever handling it allocates is
+    # gone before the next, and with nothing to do it sleeps.
+    do {
+        if scene.sparse() then {
+            session.root is scene.moveTo(^kept, root)
+            session.leave is Leave.Move
+            return
+        }
+        if scene.dirty then {
+            const began is time.monotonic()
+            const damage is paint.refresh(^scene, ^screen, root, w, h)
+            for d while d < @length(damage) do d += 4 {
+                host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+            }
+            if @length(damage) > 0 then host.present()
+            session.frames += 1
+            if session.stats then {
+                const us is (time.monotonic() - began) // 1000
+                @print("frame {session.frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
+            }
+        }
+
+        const event is host.waitEvent()
+        if event == 1 then {
+            session.leave is Leave.Quit
+            return
+        } else if event == 2 then {
+            press(^scene, root, w, h)
+        } else if event == 4 then {
+            host.present()
+        } else {
+            var new_w is session.width
+            var new_h is session.height
+            if event == 3 then {
+                new_w is host.eventX()
+                new_h is host.eventY()
+            }
+            # A file that no longer loads leaves the running scene alone.
+            const wrong is problem(session.path, new_w, new_h)
+            if wrong == "" then {
+                session.width is new_w
+                session.height is new_h
+                session.leave is Leave.Load
+                return
+            }
+            io.eprintln("swen: {wrong}")
+        }
+    }
+}
+
+function loadDocument(^session :: Session, ^scene :: Scene) {
+    const doc is markup.load(^scene, read(session.path), session.width, session.height)
+    if doc.error != "" then fail("{session.path}:{doc.error}")
+    session.root is doc.root
+    session.w is scene.w[doc.desktop]
+    session.h is scene.h[doc.desktop]
+    session.frames is 0
+    if not session.opened then {
+        if not host.windowOpen(@int(session.w), @int(session.h)) then fail("cannot open a window: {host.displayError()}")
+        session.opened is true
+    }
+    openCanvas(session.w, session.h)
 }
 
 # Names what was pressed. Delivering it to the owner is the protocol's job.

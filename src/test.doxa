@@ -7,6 +7,7 @@ module markup_test from "./tests/markup_test.doxa"
 module patch_test from "./tests/patch_test.doxa"
 module paint_test from "./tests/paint_test.doxa"
 module soak_test from "./tests/soak_test.doxa"
+module spike_test from "./tests/spike_test.doxa"
 import process from @std()
 
 const args is process.args()
@@ -26,4 +27,5 @@ if wanted("paint") then { paint_test.run(); @print("paint ok\n") }
 each seed in [1, 22, 333, 4444, 55555, 666666] {
     if wanted("repaint-{seed}") or @find(args, "repaint") > 0 then { paint_test.repaint(seed); @print("repaint {seed} ok\n") }
 }
+if wanted("spike") then { spike_test.run(); @print("spike ok\n") }
 if wanted("soak") then { soak_test.run(); @print("soak ok\n") }

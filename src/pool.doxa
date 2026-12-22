@@ -11,6 +11,7 @@ public struct TextPool {
     off :: int[],
     len :: int[],
     used :: int,
+    live :: int,
 
     # Adds an empty run and returns its index.
     public method addRun() returns int {
@@ -21,6 +22,7 @@ public struct TextPool {
 
     public method set(run :: int, text :: string) {
         const n is @length(text)
+        this.live += n - this.len[run]
         this.len[run] is 0
         if n == 0 then return
         if this.used + n > @length(this.bytes) then this.reserve(n)
@@ -53,13 +55,16 @@ public struct TextPool {
         return @length(this.bytes)
     }
 
+    # Bytes in use by runs, out of the capacity.
+    public method held() returns int {
+        return this.live
+    }
+
     # Makes room for `n` more bytes: slides live runs together, then grows if
     # they would still fill more than half the array.
     method reserve(n :: int) {
-        var live is 0
-        each l in this.len {
-            live += l
-        }
+        # `set` has counted the new text already, but its run is still empty.
+        const live is this.live - n
         const packed :: byte[] is this.livePacked()
         for i while i < live do i += 1 {
             this.bytes[i] is packed[i]

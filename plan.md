@@ -14,6 +14,9 @@
 
 - Every change lays out the whole scene again, which starts to matter at several
   thousand nodes.
+- When the text pool fills up, all live text is copied at once: with 4 MB of it,
+  one change in several hundred thousand took 140 ms. A text limit per app would
+  bound this.
 - Text is one line in one font, through Cairo's simple text interface: no shaping,
   wrapping or font choice.
 - Cairo draws on the CPU. [rendering.md](./rendering.md) is the plan for replacing

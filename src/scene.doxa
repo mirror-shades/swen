@@ -6,6 +6,10 @@
 # a removed node's slot goes on a free list. A scene that has reached its
 # working size stops allocating, however long it runs.
 #
+# What it cannot do is shrink: an arena frees nothing before its block ends.
+# When little of a scene is live any more (`sparse`), move it to another scene
+# (`moveTo`) and leave the block that holds the old one.
+#
 # Pass a scene with `^`. By value, a function that also writes through another
 # `^` parameter would be given a copy of all of it.
 
@@ -23,6 +27,10 @@ const GENERATION is 1048576
 # Coordinates, sizes and matrix entries beyond this are refused at the door, so
 # no later arithmetic can overflow.
 public const LIMIT is 1000000.0
+
+# Below these a scene is too small to be worth moving.
+const SPARSE_SLOTS is 4096
+const SPARSE_TEXT is 1048576
 
 public struct Scene {
     public kind :: Kind[],
@@ -100,6 +108,49 @@ public struct Scene {
 
     public method textCapacity() returns int {
         return this.text.capacity()
+    }
+
+    # Whether most of what the scene holds on to is no longer used. A scene that
+    # was just moved never is.
+    public method sparse() returns tetra {
+        const slots is this.slots()
+        if slots > SPARSE_SLOTS and slots > this.live * 4 then return true
+        const text is this.text.capacity()
+        return text > SPARSE_TEXT and text > this.text.held() * 8
+    }
+
+    # Moves a node and everything under it to another scene, and returns its
+    # slot there. Slots and handles into this scene mean nothing in the other.
+    public method moveTo(^other :: Scene, s :: int) returns int {
+        const moved is this.copyTo(^other, s, NONE)
+        this.remove(s)
+        return moved
+    }
+
+    method copyTo(^other :: Scene, s :: int, parent :: int) returns int {
+        const n is other.create(this.kind[s], this.owner[s])
+        const m is s * 6
+        other.setPosition(n, this.x[s], this.y[s])
+        other.setSize(n, this.w[s], this.h[s])
+        other.setMatrix(n, this.matrix[m], this.matrix[m + 1], this.matrix[m + 2], this.matrix[m + 3], this.matrix[m + 4], this.matrix[m + 5])
+        other.setOpacity(n, this.opacity[s])
+        other.setRadius(n, this.radius[s])
+        other.setZ(n, this.z[s])
+        other.setFill(n, this.fill[s])
+        other.setInk(n, this.ink[s])
+        other.setTextSize(n, this.text_size[s])
+        other.setVisible(n, this.visible[s])
+        other.setClip(n, this.clip[s])
+        other.setHittable(n, this.hittable[s])
+        other.setBody(n, this.body(s))
+        other.setId(n, this.id(s))
+        if parent != NONE then other.insert(parent, n, -1)
+        var c is this.first[s]
+        while c != NONE {
+            this.copyTo(^other, c, n)
+            c is this.next[c]
+        }
+        return n
     }
 
     # A reference that stays safe to hold after the node is gone.
