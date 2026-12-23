@@ -77,8 +77,9 @@ comparison has to count the compositor too.
 | `Event` | A node's id, the kind of event and its details |
 | `CloseRequested` | The user wants the app gone |
 
-- **Pacing.** Swen applies at most one batch per app per frame. An app that sends
-  faster fills its own socket and waits; `Shown` tells it when to send more.
+- **Pacing.** Swen draws at most one frame for each refresh of the screen, with all that
+  has arrived by then. `Shown` tells an app which batch is on the screen, so that it need
+  not send more than can be seen.
 - **Events are asked for.** A node lists what it wants, such as `events (press)`. The
   rest is never sent.
 

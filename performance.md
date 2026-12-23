@@ -130,6 +130,9 @@ them all, while every Qt program brings its own copy of everything.
 
 ### Where Qt wins
 
+*From before step 1 of [efficiency.md](./efficiency.md), which turned the first around and
+brought the second from 5.5 to 0.86 ms.*
+
 - **Changes far apart.** Swen keeps at most 8 damaged rectangles. After that they merge into
   ones that cover the window, and everything is drawn. With the trials of
   [efficiency.md](./efficiency.md) it takes 0.14 ms, less than half of what Qt does.

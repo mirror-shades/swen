@@ -99,7 +99,7 @@ def main():
     shots = next((a.split("=")[1] for a in sys.argv if a.startswith("--shots=")), None)
     build()
     r, w = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 16).decode().strip()

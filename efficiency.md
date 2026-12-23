@@ -2,7 +2,8 @@
 
 Being ahead of Qt is not the measure any more. This compares Swen with the least that the
 same work can cost, and plans the way there. Everything here was measured on 2026-12-23,
-most of it with trials in a copy of Swen. **None of it is built yet.**
+most of it with trials in a copy of Swen. **Step 1 is built since;** "today" below is from
+before it.
 
 ## How far off Swen is
 
@@ -45,30 +46,28 @@ In the order of what it gives in daily use for the work it takes.
 
 ### 1. Do not draw what nobody sees
 
-Small steps, and what Swen loses most by against Qt Widgets: 20 boxes far apart take 3.9 ms
-against 0.33, and 500 words under something opaque 5.5 against 0.09.
+Built, except for the last item. CPU ms for one change with 500 boxes, on a machine with
+other work going on:
 
-- [ ] **One frame for each refresh of the screen.** Swen draws every message by itself: 300
-      waiting changes are 300 frames. A box dragged by a mouse with 1,000 steps a second is
-      drawn as often and takes 13% of a core. At 60 steps it takes about 1%. Qt Widgets draws
-      each step too, and takes 16%.
-      Take all waiting messages first, and draw at once only if the last frame is at least
-      one refresh old, so that a single change is not delayed.
-- [ ] **Changes far apart stay apart.** Damage is at most 8 rectangles; after that they merge
-      into ones that cover the window. 8 changed boxes cost 0.6 million instructions, 9 cost
-      4.8. Any dashboard does this, or a few apps at once. *Trial:* 32 rectangles, joined
-      where that adds the least to paint. It makes a change of everything 12% dearer, so a
-      window that is mostly damaged should become one rectangle at once.
-- [ ] **Skip what is covered.** A change under another window costs as much as one in plain
-      view (26.1 and 26.2 million). Leave out damage that lies fully under a later opaque box,
-      and begin painting at the topmost opaque box that covers the damage. That also saves
-      filling the window once for each background: three times in a full-size panel, of which
-      one is seen. *Not tried.*
+| | Before | Now | Qt Widgets |
+| --- | --- | --- | --- |
+| 20 boxes far apart | 3.9 | 0.27 | 0.34 |
+| Every word, under something opaque | 5.5 | 0.86 | 0.10 |
+| Dragged, 1,000 steps a second, by an app | 0.13 | 0.07 | 0.18 |
+
+- [x] **One frame for each refresh of the screen.** What has arrived goes into one frame, and a
+      change after a pause is drawn at once. 1,000 changes in a second are 60 frames.
+      `--hz` sets another rate, and 0 draws every change by itself, as the race needs.
+- [x] **Changes far apart stay apart.** Up to 32 areas, joined where little lies between them.
+      The rows of a grid would otherwise be painted one by one.
+- [x] **Skip what is covered.** The layout knows the large boxes nothing shows through. A change
+      under one damages nothing, and painting begins at the topmost that hides an area. That
+      made scrolling 18% cheaper too, as backgrounds are filled once.
 - [ ] **Do not work on what is covered either.** With nothing painted at all, 500 covered words
-      still take 7.6 million instructions with the trials, and Qt Widgets 0.8: it stores the
-      text and stops. So measure and lay out a text when it is first seen, and make its op
-      cheaper, which takes 8,200 instructions. Better still, tell an app that it is covered, so
-      that it sends nothing. *Not tried.*
+      still take 8.5 million instructions, and Qt Widgets 0.8: it stores the text and stops.
+      So measure and lay out a text when it is first seen, and make its op cheaper, which
+      takes 8,200 instructions. Better still, tell an app that it is covered, so that it
+      sends nothing. *Not tried.*
 
 ### 2. Draw boxes, corners and letters without Cairo
 

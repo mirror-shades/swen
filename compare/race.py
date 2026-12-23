@@ -31,7 +31,8 @@ compared, as a program that shows something else has not done the same work. Thi
 needs PIL.
 
 Swen is measured twice: drawing by itself, and as an app in its own process next
-to a running Swen, where both processes count. Everything draws on the CPU into
+to a running Swen, where both processes count. That one draws every change by
+itself (--hz 0), except where a case sets the pace. Everything draws on the CPU into
 an off-screen X server. CPU time is what the kernel counts, the X server's
 included; the time of a change is by the clock, measured in the program.
 """
@@ -102,7 +103,7 @@ def run_some(name, count, ms, cases, env, server, tmp, shots):
     if name == "Swen app":
         with open(tmp + "/desk.swen", "w") as f:
             f.write("root { system {} desktop { size (1280, 720) } }")
-        beside = subprocess.Popen(pinned([f"{BIN}/swen", "run", f.name, "--size", "1280x720"]), env=env, stderr=subprocess.PIPE, text=True)
+        beside = subprocess.Popen(pinned([f"{BIN}/swen", "run", f.name, "--size", "1280x720", *["--hz", "0"] * (cases[0] not in PACED)]), env=env, stderr=subprocess.PIPE, text=True)
         while "apps connect at" not in (line := beside.stderr.readline()):
             assert line, "swen stopped"
         env["SWEN_SOCKET"] = line.split(" at ")[1].strip()
@@ -130,6 +131,11 @@ def run_some(name, count, ms, cases, env, server, tmp, shots):
                 shown = int(rest[0])
             elif what == "end":
                 time.sleep(0.12)  # for the X server to finish
+                if shots:  # until it no longer has work, while the program waits
+                    p.send_signal(signal.SIGSTOP)
+                    last = -1
+                    while last != (last := cpu(server)):
+                        time.sleep(0.05)
                 own, there = sum(map(cpu, pids)) - began[0], cpu(server) - began[1]
                 took = sorted(int(t) / 1e3 for t in rest[1:])
                 n = len(took)
@@ -139,6 +145,7 @@ def run_some(name, count, ms, cases, env, server, tmp, shots):
                 if shots:
                     from PIL import ImageGrab
                     ImageGrab.grab(xdisplay=env["DISPLAY"]).convert("RGB").save(f"{shots}/{name.replace(' ', '')}-{rest[0]}.png")
+                    p.send_signal(signal.SIGCONT)
         if p.wait() or len(out) != len(cases) + 1:
             sys.exit(f"{name} failed after {', '.join(out) or 'nothing'}")
     finally:
@@ -183,7 +190,7 @@ def main():
     if "--no-build" not in sys.argv:
         build()
     r, w = os.pipe()
-    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 16).decode().strip()

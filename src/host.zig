@@ -19,7 +19,7 @@ var window: ?*c.SDL_Window = null;
 /// The canvas's pixels as SDL sees them; it owns none of them.
 var picture: ?*c.SDL_Surface = null;
 /// The parts of the window that differ from what is on the screen.
-var stale: [16]c.SDL_Rect = undefined;
+var stale: [64]c.SDL_Rect = undefined;
 var stale_count: usize = 0;
 /// The whole window does: it is new, resized or was covered.
 var stale_all = true;
@@ -63,13 +63,15 @@ fn canvasClose() void {
     surface = null;
 }
 
-/// Starts repainting one rectangle: clears it and restricts drawing to it.
-pub fn paintBegin(x0: f64, y0: f64, x1: f64, y1: f64) void {
+/// Starts repainting one rectangle: restricts drawing to it, and clears it unless
+/// what comes first fills it anyway.
+pub fn paintBegin(x0: f64, y0: f64, x1: f64, y1: f64, clear: bool) void {
     c.cairo_reset_clip(cr);
     c.cairo_identity_matrix(cr);
     c.cairo_new_path(cr);
     c.cairo_rectangle(cr, x0, y0, x1 - x0, y1 - y0);
     c.cairo_clip(cr);
+    if (!clear) return;
     c.cairo_set_source_rgb(cr, 0, 0, 0);
     c.cairo_paint(cr);
 }
@@ -291,6 +293,12 @@ pub fn displayWidth() i64 {
 
 pub fn displayHeight() i64 {
     return if (displayMode()) |m| m.h else 0;
+}
+
+/// How often the screen shows a new picture, in a second.
+pub fn displayRate() i64 {
+    const m = displayMode() orelse return 60;
+    return if (m.refresh_rate > 0) m.refresh_rate else 60;
 }
 
 pub fn windowOpen(w: i64, h: i64) bool {

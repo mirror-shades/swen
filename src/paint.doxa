@@ -24,10 +24,55 @@ public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :
     # One pass per rectangle: Cairo is several times slower when it clips to a
     # shape made of many.
     for d while d < @length(damage) do d += 4 {
-        host.paintBegin(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
-        paint(^scene, ^layout, root, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        const cover is layout.coverOf(^scene, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        host.paintBegin(damage[d], damage[d + 1], damage[d + 2], damage[d + 3], cover == NONE)
+        if cover == NONE then paint(^scene, ^layout, root, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        else {
+            var path :: int[] is []
+            var p is cover
+            while p != NONE {
+                @push(path, p)
+                p is scene.parent[p]
+            }
+            paintFrom(^scene, ^layout, ^path, @length(path) - 1, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        }
     }
     return damage
+}
+
+# Draws a cover and all that comes after it. `path` leads from it up to the root,
+# and `i` is where on the way down this call is. Nothing on it fades or hides.
+function paintFrom(^scene :: Scene, ^layout :: Layout, ^path :: int[], i :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    const s is path[i]
+    if i == 0 then {
+        paint(^scene, ^layout, s, x0, y0, x1, y1)
+        return
+    }
+    const clipped is scene.clip[s]
+    if clipped then {
+        host.clipBegin()
+        layout.enter(s)
+        host.clipBox(scene.w[s], scene.h[s], scene.detail[s])
+    }
+    paintFrom(^scene, ^layout, ^path, i - 1, x0, y0, x1, y1)
+    const below is path[i - 1]
+    if scene.stacked[s] then {
+        var passed is false
+        each child in paintOrder(^scene, s) {
+            if passed then paint(^scene, ^layout, child, x0, y0, x1, y1)
+            if child == below then passed is true
+        }
+    } else {
+        const part is scene.chunk[below]
+        var c is scene.next[below]
+        while c != NONE {
+            if part != NONE and scene.chunk[c] != part then break
+            paint(^scene, ^layout, c, x0, y0, x1, y1)
+            c is scene.next[c]
+        }
+        if part != NONE then paintChunks(^scene, ^layout, scene.chunk_next[part], x0, y0, x1, y1)
+    }
+    if clipped then host.clipEnd()
 }
 
 # Takes over a canvas that already shows this scene, as after a move: works out

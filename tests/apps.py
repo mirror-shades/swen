@@ -450,7 +450,7 @@ def names(w):
 TESTS = [names, drawing, opening, hostile, crowd, greed, fair, cost]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp"],
+    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     DISPLAY = ":" + os.read(r, 16).decode().strip()

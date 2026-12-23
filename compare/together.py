@@ -55,7 +55,7 @@ def main():
     numbers = [int(a) for a in sys.argv[1:] if a.isdigit()]
     apps, count = (numbers + [10, 500][len(numbers):])[:2]
     r, w = os.pipe()
-    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 16).decode().strip()
