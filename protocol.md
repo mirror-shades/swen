@@ -70,8 +70,10 @@ So on Wayland the canvas is now memory shared with the server (`host.zig`, *page
   brings the input, but no longer draws.
 - The server gives a page back when it has read it. Hyprland does so within a frame, and one
   page is enough then. If it is late, the next frame goes to another page, which first gets
-  what it missed. There are at most four; when all are out, Swen draws on the last one,
-  since a server that shows nothing of the window may never give one back.
+  what it missed. There are at most four; when all are out, the frame waits for one, but
+  half a second at most, since a server that shows nothing of the window may keep them.
+- With `udmabuf` the GPU reads the page where it is. Swen asks the server whether it takes such
+  a buffer, and goes back to plain shared memory if the server or the kernel says no.
 - What the server says about SDL's surface goes to a queue that nobody reads, so SDL never
   hears of shown frames after the first. The screen's scale reaches SDL another way.
 - A surface of our own above SDL's works too, but Hyprland took twice as long for large
@@ -79,7 +81,8 @@ So on Wayland the canvas is now memory shared with the server (`host.zig`, *page
 
 A server without `wl_shm`, or with surfaces older than version 4, still gets SDL's way.
 [What it gives](./performance.md#on-the-real-desktop-2026-12-23): one word costs 30% less than
-through SDL at the same resolution, but large changes at scale 2 cost a third to two thirds more.
+through SDL at the same resolution, and large changes little more than half. Without
+`udmabuf` those cost a third more than through SDL.
 
 **Scale.** SDL is told not to count in pixels (`SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY`); by default it
 does, and says so only after the first frame. The scene and apps keep their units, and only

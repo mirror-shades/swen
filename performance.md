@@ -71,21 +71,20 @@ for the screen's scale by itself, and shared memory is counted.
 At the screen's full resolution, 2560x1440 pixels. **The processor was held at 1.1 GHz to save
 power, so compare within the table only;** at full speed all of it is several times faster.
 
-| Change | Swen | Swen through SDL | Qt Widgets |
-| --- | --- | --- | --- |
-| One word, 60 a second | **1.0 + 2.5** | 2.4 + 2.5 | 1.1 + 2.6 |
-| Scrolled | 28 + 13 | **22 + 3** | 52 + 7 |
-| Every color | 20 + 13 | **22 + 3** | 40 + 9 |
-| GPU ms, one word | **0.4** | 8.1 | 1.1 |
-| GPU ms, scrolled | 16 | **12** | 17 |
-| Memory, MB, with the app | 56 | 51, and more on the GPU | 54 |
+| Change | Swen | with shared memory only | through SDL | Qt Widgets |
+| --- | --- | --- | --- | --- |
+| One word, 60 a second | **1.1 + 2.0** | 1.0 + 2.4 | 2.4 + 2.5 | 1.0 + 2.5 |
+| Scrolled | **11 + 2** | 21 + 13 | 22 + 3 | 51 + 7 |
+| Every color | **12 + 2** | 20 + 13 | 22 + 3 | 38 + 8 |
+| GPU ms, one word | **0.2** | 0.4 | 8.1 | 1.2 |
+| GPU ms, scrolled | **5** | 13 | 12 | 18 |
+| Memory, MB, with the app | **43** | 57 | 51, and more on the GPU | 54 |
 
-- **For one word** Swen takes 6% less than Qt, and 30% less than through SDL.
-- **For large changes** it takes about a third less than Qt, but **a third to two thirds more
-  than through SDL**: Hyprland has to take in 14 MB for each frame, where SDL hands over a
-  picture that is on the GPU already. For Qt, which shares memory too, Hyprland takes less
-  than for Swen; held to the 18 frames a second that Qt made, Swen came close to it.
-  [Two ways to make it cheaper](./efficiency.md#6-the-way-to-the-screen) came after this table.
+- **For one word** Swen takes 10% less than Qt, and a third less than through SDL.
+- **For large changes** it takes a third to a quarter of what Qt does. The GPU reads the picture
+  where Swen drew it ([how](./protocol.md)). With shared memory only, Hyprland copies 14 MB for
+  each frame, and for Qt it does so too.
+- The column through SDL is from an earlier run that day.
 
 With 1280x720 pixels for both (`QT_SCALE_FACTOR=0.5`), at full speed, the same day:
 

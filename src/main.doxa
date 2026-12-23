@@ -32,6 +32,9 @@ always, and never seen by apps, control+alt and
   r reloads the file      escape takes the keyboard from the app
 "
 
+# How long a frame waits for the display to give back a page, in nanoseconds.
+const LONGEST_WAIT is 500000000
+
 struct Options {
     public command :: string,
     public files :: string[],
@@ -262,6 +265,12 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
             const exact is event == 2 or event == 3 or event == 4 or event == 6
             if now < due and not exact then left is (due - now + 999999) // 1000000
         } else waiting_since is 0
+        # A display that is behind has every page, but one that never shows the window
+        # may keep them.
+        if scene.dirty and left == 0 and event == 0 and not host.canvasFree() then {
+            const rest is session.drawn + LONGEST_WAIT - time.monotonic()
+            if rest > 0 then left is (rest + 999999) // 1000000
+        }
         if scene.dirty and left == 0 then {
             draw(^session, ^scene, ^layout, root)
             input.watch(^scene, ^layout, root)

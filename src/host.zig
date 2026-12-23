@@ -315,6 +315,8 @@ const Page = struct {
     cr: *c.cairo_t = undefined,
     w: i32 = 0,
     h: i32 = 0,
+    /// Bytes from one line to the next.
+    pitch: i32 = 0,
     /// Handed over, and not given back yet.
     busy: bool = false,
     /// Where it is behind the page that is drawn on.
@@ -337,9 +339,106 @@ var shm_surface: ?*c.struct_wl_surface = null;
 /// the first of it, which comes the usual way.
 var shm_unread: ?*c.struct_wl_event_queue = null;
 
-fn globalCame(_: ?*anyopaque, registry: ?*c.struct_wl_registry, name: u32, kind: [*c]const u8, _: u32) callconv(.c) void {
-    if (shm != null or !std.mem.eql(u8, std.mem.span(kind), "wl_shm")) return;
-    shm = @ptrCast(c.wl_registry_bind(registry, name, &c.wl_shm_interface, 1));
+// With `udmabuf` the kernel lets the GPU read a page where it is, and the server need
+// not copy it. libwayland has no code for this protocol, so its messages are described
+// here: those of version 3 of linux-dmabuf, in the order of their numbers.
+
+const Face = c.struct_wl_interface;
+const Message = c.struct_wl_message;
+
+fn wireMessage(name: [*:0]const u8, signature: [*:0]const u8, types: []const ?*const Face) Message {
+    return .{ .name = name, .signature = signature, .types = @ptrCast(@constCast(types.ptr)) };
+}
+const plain_types = [_]?*const Face{null} ** 6;
+const params_types = [_]?*const Face{&params_face};
+const made_types = [_]?*const Face{ &c.wl_buffer_interface, null, null, null, null };
+const params_requests = [_]Message{
+    wireMessage("destroy", "", &plain_types),
+    wireMessage("add", "huuuuu", &plain_types),
+    wireMessage("create", "iiuu", &plain_types),
+    wireMessage("create_immed", "2niiuu", &made_types),
+};
+const params_events = [_]Message{ wireMessage("created", "n", &made_types), wireMessage("failed", "", &plain_types) };
+const params_face: Face = .{ .name = "zwp_linux_buffer_params_v1", .version = 3, .method_count = 4, .methods = &params_requests, .event_count = 2, .events = &params_events };
+const direct_requests = [_]Message{ wireMessage("destroy", "", &plain_types), wireMessage("create_params", "n", &params_types) };
+const direct_events = [_]Message{ wireMessage("format", "u", &plain_types), wireMessage("modifier", "3uuu", &plain_types) };
+const direct_face: Face = .{ .name = "zwp_linux_dmabuf_v1", .version = 3, .method_count = 2, .methods = &direct_requests, .event_count = 2, .events = &direct_events };
+
+/// "XR24": the pixels as they are here. A modifier of 0 says that lines follow each other.
+const XRGB = 0x34325258;
+/// The GPU wants lines to begin at such a multiple.
+const LINE = 256;
+
+/// What makes such buffers, or null if the server, the kernel or the GPU will not.
+var direct: ?*c.struct_wl_proxy = null;
+/// The server takes our kind of pixels.
+var direct_fits = false;
+
+fn directFormat(_: ?*anyopaque, _: ?*c.struct_wl_proxy, _: u32) callconv(.c) void {}
+fn directModifier(_: ?*anyopaque, _: ?*c.struct_wl_proxy, format: u32, high: u32, low: u32) callconv(.c) void {
+    if (format == XRGB and high == 0 and low == 0) direct_fits = true;
+}
+const DirectListener = extern struct { format: *const @TypeOf(directFormat), modifier: *const @TypeOf(directModifier) };
+const direct_listener: DirectListener = .{ .format = directFormat, .modifier = directModifier };
+
+fn directMade(data: ?*anyopaque, _: ?*c.struct_wl_proxy, buffer: ?*c.struct_wl_buffer) callconv(.c) void {
+    const to: *?*c.struct_wl_buffer = @ptrCast(@alignCast(data));
+    to.* = buffer;
+}
+fn directRefused(_: ?*anyopaque, _: ?*c.struct_wl_proxy) callconv(.c) void {}
+const ParamsListener = extern struct { created: *const @TypeOf(directMade), failed: *const @TypeOf(directRefused) };
+const params_listener: ParamsListener = .{ .created = directMade, .failed = directRefused };
+
+extern "c" fn ioctl(c_int, c_ulong, ...) c_int;
+
+/// The memory of a file as something that the GPU can read, or null.
+fn gpuMemory(fd: c_int, size: usize) ?c_int {
+    const F_ADD_SEALS = 1033;
+    const SEAL_SHRINK = 2;
+    if (std.c.fcntl(fd, F_ADD_SEALS, @as(c_int, SEAL_SHRINK)) != 0) return null;
+    const device = std.c.open("/dev/udmabuf", .{ .ACCMODE = .RDWR, .CLOEXEC = true });
+    if (device < 0) return null;
+    defer _ = std.c.close(device);
+    const Ask = extern struct { file: u32, flags: u32, offset: u64, size: u64 };
+    const UDMABUF_CREATE = 0x40187542;
+    const CLOEXEC = 1;
+    var ask: Ask = .{ .file = @intCast(fd), .flags = CLOEXEC, .offset = 0, .size = size };
+    const made = ioctl(device, UDMABUF_CREATE, &ask);
+    return if (made < 0) null else made;
+}
+
+/// A buffer that the GPU reads in place, or null. Asks the server and waits for the
+/// answer: the way without waiting ends the connection if it is refused.
+fn directBuffer(fd: c_int, size: usize, w: i32, h: i32, pitch: i32) ?*c.struct_wl_buffer {
+    const makes = direct orelse return null;
+    const shared = gpuMemory(fd, size) orelse return null;
+    defer _ = std.c.close(shared);
+    const none: ?*anyopaque = null;
+    const params = c.wl_proxy_marshal_flags(makes, 1, &params_face, 3, 0, none) orelse return null;
+    defer _ = c.wl_proxy_marshal_flags(params, 0, null, 3, c.WL_MARSHAL_FLAG_DESTROY);
+    var made: ?*c.struct_wl_buffer = null;
+    _ = c.wl_proxy_add_listener(params, @ptrCast(@constCast(&params_listener)), @ptrCast(&made));
+    const zero: u32 = 0;
+    _ = c.wl_proxy_marshal_flags(params, 1, null, 3, 0, shared, zero, zero, @as(u32, @intCast(pitch)), zero, zero);
+    _ = c.wl_proxy_marshal_flags(params, 2, null, 3, 0, w, h, @as(u32, XRGB), zero);
+    _ = c.wl_display_roundtrip_queue(shm_display, shm_queue);
+    return made;
+}
+
+fn directClose() void {
+    if (direct) |x| _ = c.wl_proxy_marshal_flags(x, 0, null, 3, c.WL_MARSHAL_FLAG_DESTROY);
+    direct = null;
+    direct_fits = false;
+}
+
+fn globalCame(_: ?*anyopaque, registry: ?*c.struct_wl_registry, name: u32, kind: [*c]const u8, version: u32) callconv(.c) void {
+    const what = std.mem.span(kind);
+    if (shm == null and std.mem.eql(u8, what, "wl_shm")) {
+        shm = @ptrCast(c.wl_registry_bind(registry, name, &c.wl_shm_interface, 1));
+    } else if (direct == null and version >= 3 and std.mem.eql(u8, what, "zwp_linux_dmabuf_v1")) {
+        direct = @ptrCast(c.wl_registry_bind(registry, name, &direct_face, 3));
+        if (direct) |x| _ = c.wl_proxy_add_listener(x, @ptrCast(@constCast(&direct_listener)), null);
+    }
 }
 fn globalWent(_: ?*anyopaque, _: ?*c.struct_wl_registry, _: u32) callconv(.c) void {}
 const registry_listener: c.struct_wl_registry_listener = .{ .global = globalCame, .global_remove = globalWent };
@@ -367,6 +466,9 @@ fn shmOpen() bool {
     if (shm_registry != null) {
         _ = c.wl_registry_add_listener(shm_registry, &registry_listener, null);
         _ = c.wl_display_roundtrip_queue(shm_display, shm_queue);
+        // Once more, for what it takes.
+        if (direct != null) _ = c.wl_display_roundtrip_queue(shm_display, shm_queue);
+        if (!direct_fits) directClose();
     }
     if (shm != null) shm_unread = c.wl_display_create_queue(shm_display);
     if (shm_unread == null) {
@@ -380,6 +482,7 @@ fn shmOpen() bool {
 
 /// After the window is gone, which still has the queue.
 fn shmClose() void {
+    directClose();
     if (shm) |x| c.wl_shm_destroy(x);
     if (shm_registry) |x| c.wl_registry_destroy(x);
     if (shm_queue) |x| c.wl_event_queue_destroy(x);
@@ -396,22 +499,27 @@ fn pageMake(w: i32, h: i32) ?*Page {
     const p = for (&pages) |*p| {
         if (p.buffer == null) break p;
     } else return null;
-    const size = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    const pitch = std.mem.alignForward(i32, w * 4, LINE);
+    const size = std.mem.alignForward(usize, @as(usize, @intCast(pitch)) * @as(usize, @intCast(h)), std.heap.pageSize());
     // A pool counts its bytes in 31 bits.
     if (size > std.math.maxInt(i32)) return null;
-    const fd = std.c.memfd_create("swen", std.os.linux.MFD.CLOEXEC);
+    const fd = std.c.memfd_create("swen", std.os.linux.MFD.CLOEXEC | std.os.linux.MFD.ALLOW_SEALING);
     if (fd < 0) return null;
     defer _ = std.c.close(fd);
     if (std.c.ftruncate(fd, @intCast(size)) != 0) return null;
     const at = std.c.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (at == std.c.MAP_FAILED) return null;
     const bytes = @as([*]align(4096) u8, @ptrCast(@alignCast(at)))[0..size];
-    const pool = c.wl_shm_create_pool(shm, fd, @intCast(size));
-    const buffer = if (pool != null) c.wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, c.WL_SHM_FORMAT_XRGB8888) else null;
-    if (pool != null) c.wl_shm_pool_destroy(pool);
-    const s = c.cairo_image_surface_create_for_data(bytes.ptr, c.CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    const buffer = directBuffer(fd, size, w, h, pitch) orelse other: {
+        // Refused once, it is not asked for again.
+        directClose();
+        const pool = c.wl_shm_create_pool(shm, fd, @intCast(size)) orelse break :other null;
+        defer c.wl_shm_pool_destroy(pool);
+        break :other c.wl_shm_pool_create_buffer(pool, 0, w, h, pitch, c.WL_SHM_FORMAT_XRGB8888);
+    };
+    const s = c.cairo_image_surface_create_for_data(bytes.ptr, c.CAIRO_FORMAT_ARGB32, w, h, pitch);
     const x = c.cairo_create(s);
-    p.* = .{ .buffer = buffer, .pixels = bytes, .surface = s.?, .cr = x.?, .w = w, .h = h, .behind_all = true };
+    p.* = .{ .buffer = buffer, .pixels = bytes, .surface = s.?, .cr = x.?, .w = w, .h = h, .pitch = pitch, .behind_all = true };
     if (buffer == null or c.cairo_status(x) != c.CAIRO_STATUS_SUCCESS) {
         pageDrop(p);
         return null;
@@ -443,6 +551,17 @@ fn pageTurn(p: *Page) void {
     cairo_matrix = false;
 }
 
+/// Whether there is a page to draw on that the display is not reading. If not, the
+/// frame should wait: the display is behind anyway, and will say when it gives one back.
+pub fn canvasFree() bool {
+    const now = page orelse return true;
+    if (!handed) return true;
+    _ = c.wl_display_dispatch_queue_pending(shm_display, shm_queue);
+    if (!now.busy) return true;
+    for (&pages) |*p| if (p.buffer == null or !p.busy) return true;
+    return false;
+}
+
 /// Sees to it that the display is not reading what is about to be drawn on. All of
 /// `painted` is about to be, so that much need not be brought up to date.
 fn pageFree() void {
@@ -454,8 +573,8 @@ fn pageFree() void {
     if (!now.busy) return;
     const next = for (&pages) |*p| {
         if (p.buffer != null and !p.busy) break p;
-        // With all of them out, a torn picture is better than waiting for a display
-        // that may show nothing of the window and give nothing back.
+        // With all of them out for long, or a click that needs the canvas as the scene
+        // is, a torn picture is better than none.
     } else pageMake(canvas_w, canvas_h) orelse return;
     if (next.behind_all) {
         const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
@@ -477,7 +596,7 @@ fn pageCopy(to: *Page, from: *Page, a: Area) void {
 
 fn pageCopyAll(to: *Page, from: *Page, a: Area) void {
     if (a.empty()) return;
-    const pitch = @as(usize, @intCast(to.w)) * 4;
+    const pitch: usize = @intCast(to.pitch);
     const n: usize = @intCast((a.x1 - a.x0) * 4);
     var at = @as(usize, @intCast(a.y0)) * pitch + @as(usize, @intCast(a.x0)) * 4;
     var y = a.y0;
