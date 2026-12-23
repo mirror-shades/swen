@@ -72,7 +72,7 @@ document   one loaded file        scene, screen          dropped on reload
 - **Reloading is leaving a block.** The old document goes all at once.
 - **So is shrinking.** An arena cannot give back part of itself. When most of a
   scene's slots or text are unused, the live nodes move to another scene, the old
-  block ends, and everything is repainted once.
+  block ends, and nothing needs repainting.
 - **Pass the scene with `^`.** By value, a function that also writes through another
   `^` parameter gets a copy of the whole scene.
 

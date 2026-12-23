@@ -216,7 +216,16 @@ pub fn drawText(text: []const u8, size: f64, rgba: i64, opacity: f64) void {
     defer std.heap.c_allocator.free(z);
     c.cairo_set_scaled_font(cr, font.font);
     setColor(rgba, opacity);
-    c.cairo_move_to(cr, 0, font.ascent);
+    var x: f64 = 0;
+    var y: f64 = font.ascent;
+    // Upright text sits on a whole pixel. Between two, Cairo loses the faint
+    // edge of a glyph when only part of it is repainted.
+    if (font.key[2] == 0 and font.key[3] == 0) {
+        c.cairo_user_to_device(cr, &x, &y);
+        y = @round(y);
+        c.cairo_device_to_user(cr, &x, &y);
+    }
+    c.cairo_move_to(cr, x, y);
     c.cairo_show_text(cr, z.ptr);
 }
 

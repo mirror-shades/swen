@@ -27,13 +27,43 @@ function pixels() returns int[] {
     return out
 }
 
+# Cairo may round a partial repaint differently: 2 levels per channel.
+function expect(wanted :: int[], what :: string) {
+    each v at p in pixels() {
+        var x is v
+        var y is wanted[p]
+        for k while k < 4 do k += 1 {
+            const d is x % 256 - y % 256
+            if d > 2 or d < -2 then @panic("{what}: pixel {p % W},{p // W} is {v}, not {wanted[p]}")
+            x is x // 256
+            y is y // 256
+        }
+    }
+}
+
 # One document's block, as main.doxa runs it. Returns the root's slot in `kept`.
-function turn(^kept :: Scene, start :: int) returns int {
+function turn(^kept :: Scene, start :: int, wanted :: int[]) returns int {
     var s is Scene.new()
     var screen is Screen.new()
     const root is kept.moveTo(^s, start)
-    paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    paint.adopt(^s, ^screen, root, @float(W), @float(H))
     @assert(not s.sparse(), "a scene just moved is not sparse")
+
+    # the canvas is taken over as it is, and later changes still repaint it
+    const none is paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    @assert(@length(none) == 0, "a move repaints nothing: {none}")
+    expect(wanted, "taking over")
+    const top is s.find(1, "top")
+    const color is s.fill[top]
+    s.setFill(top, 255)
+    const damage is paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    @assert(@length(damage) == 4 and damage[2] - damage[0] < 50.0, "one node repainted: {damage}")
+    s.setPosition(top, 60.0, 50.0)
+    paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    s.setPosition(top, 10.0, 10.0)
+    s.setFill(top, color)
+    paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    expect(wanted, "changing a node and back")
 
     const app is s.create(.Container, 9)
     s.insert(root, app, -1)
@@ -44,18 +74,12 @@ function turn(^kept :: Scene, start :: int) returns int {
         s.setId(n, "row-{i}")
     }
     @assert(not s.sparse(), "a full scene is not sparse")
+    paint.refresh(^s, ^screen, root, @float(W), @float(H))
     s.remove(app)
+    paint.refresh(^s, ^screen, root, @float(W), @float(H))
+    expect(wanted, "closing the app")
     @assert(s.sparse(), "an emptied scene is sparse")
     return s.moveTo(^kept, root)
-}
-
-function check(^kept :: Scene, root :: int, wanted :: int[]) {
-    var screen is Screen.new()
-    @assert(host.canvasOpen(W, H), "canvas")
-    paint.refresh(^kept, ^screen, root, @float(W), @float(H))
-    each v at p in pixels() {
-        if v != wanted[p] then @panic("pixel {p % W},{p // W} changed in the move")
-    }
 }
 
 # Text alone can make a scene sparse, with hardly any nodes.
@@ -102,11 +126,17 @@ public function run() {
     var root is doc.root
     const before is residentKb()
     for i while i < 3 do i += 1 {
-        root is turn(^kept, root)
+        root is turn(^kept, root, wanted)
         @assert(kept.count() == nodes, "no node lost or left")
-        check(^kept, root, wanted)
     }
     const after is residentKb()
+    {
+        # drawn from nothing, what is left still looks the same
+        var blank is Screen.new()
+        @assert(host.canvasOpen(W, H), "canvas")
+        paint.refresh(^kept, ^blank, root, @float(W), @float(H))
+        expect(wanted, "a full repaint")
+    }
     const words is kept.find(1, "words")
     @assert(words != NONE and kept.body(words) == "moved" and not kept.hittable[words], "ids, text and flags move")
     @print("  3 spikes of {ROWS} nodes: resident {before} -> {after} KB, {kept.slots()} slots\n")

@@ -30,6 +30,16 @@ public function refresh(^scene :: Scene, ^screen :: Screen, root :: int, width :
     return damage
 }
 
+# Takes over a canvas that already shows this scene, as after a move: remembers
+# where everything is and draws nothing.
+public function adopt(^scene :: Scene, ^screen :: Screen, root :: int, width :: float, height :: float) {
+    measure(^scene)
+    var frame :: Frame
+    frame.build(^scene, root, width, height)
+    screen.advance(^frame, scene.slots(), width, height)
+    scene.settle()
+}
+
 function paint(^scene :: Scene, ^frame :: Frame, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
     host.paintBegin(x0, y0, x1, y1)
     var i is 0

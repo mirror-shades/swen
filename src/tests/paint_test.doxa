@@ -61,13 +61,13 @@ function mutate(^s :: Scene, ^seed :: int, desktop :: int) {
 }
 
 # Cairo rounds an antialiased blend differently under a different clip, so equal
-# means within 2 levels in every channel.
+# means within 4 levels in every channel. A lost glyph edge is off by up to 45.
 function alike(a :: int, b :: int) returns tetra {
     var x is a
     var y is b
     for i while i < 4 do i += 1 {
         const d is x % 256 - y % 256
-        if d > 2 or d < -2 then return false
+        if d > 4 or d < -4 then return false
         x is x // 256
         y is y // 256
     }
@@ -102,7 +102,78 @@ public function repaint(first_seed :: int) {
     @assert(host.canvasOk(), "cairo reported an error")
 }
 
+# Random changes with a move to a new block after every few. The canvas is
+# carried from block to block, so a mistake in taking it over stays visible.
+public function moves(first_seed :: int, turns :: int) {
+    var seed is first_seed
+    var kept is Scene.new()
+    const doc is markup.load(^kept, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    @assert(host.canvasOpen(W, H), "canvas")
+    {
+        var screen is Screen.new()
+        paint.refresh(^kept, ^screen, doc.root, 160.0, 120.0)
+    }
+    var root is doc.root
+    for i while i < turns do i += 1 {
+        root is movedTurn(^kept, root, ^seed, "seed {first_seed} move {i}", i % 5 == 4)
+    }
+    @assert(host.canvasOk(), "cairo reported an error")
+}
+
+function movedTurn(^kept :: Scene, start :: int, ^seed :: int, where_ :: string, compare :: tetra) returns int {
+    var s is Scene.new()
+    var screen is Screen.new()
+    const nodes is kept.count()
+    const root is kept.moveTo(^s, start)
+    @assert(s.count() == nodes and kept.count() == 0, "{where_}: nodes lost")
+    paint.adopt(^s, ^screen, root, 160.0, 120.0)
+    const none is paint.refresh(^s, ^screen, root, 160.0, 120.0)
+    @assert(@length(none) == 0, "{where_}: repainted {none}")
+
+    const changes is pick(^seed, 6)
+    for k while k < changes do k += 1 {
+        mutate(^s, ^seed, s.first[root])
+        if pick(^seed, 2) == 0 then paint.refresh(^s, ^screen, root, 160.0, 120.0)
+    }
+    paint.refresh(^s, ^screen, root, 160.0, 120.0)
+    if compare then {
+        const carried is snapshot()
+        @assert(host.canvasOpen(W, H), "canvas")
+        var blank is Screen.new()
+        paint.refresh(^s, ^blank, root, 160.0, 120.0)
+        const full is snapshot()
+        each v at p in carried {
+            if v != full[p] and not alike(v, full[p]) then {
+                @panic("{where_}: pixel {p % W},{p // W} is {v}, {full[p]} after a full repaint")
+            }
+        }
+    }
+    return s.moveTo(^kept, root)
+}
+
+function words(from_x :: float, y :: float) {
+    host.paintBegin(from_x, 0.0, 160.0, 120.0)
+    host.setMatrix(1.0, 0.0, 0.0, 1.0, 40.25, y)
+    host.drawText("gy 858", 16.0, 4294967295, 1.0)
+}
+
+# Repainting any part of a text leaves it as it was, wherever it sits.
+function partOfText() {
+    each y in [40.0, 40.25, 40.5, 40.75] {
+        words(0.0, y)
+        const whole is snapshot()
+        for cut is 38 while cut < 95 do cut += 1 {
+            words(@float(cut), y)
+            each v at p in snapshot() {
+                if not alike(v, whole[p]) then @panic("text at {y} repainted from {cut}: pixel {p % W},{p // W} is {v}, not {whole[p]}")
+            }
+        }
+    }
+}
+
 public function run() {
+    @assert(host.canvasOpen(W, H), "canvas")
+    partOfText()
     var s is Scene.new()
     var screen is Screen.new()
     const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) nodes [

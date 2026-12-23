@@ -189,6 +189,7 @@ function runDocument(^session :: Session, ^kept :: Scene) {
     var screen is Screen.new()
     if session.leave == .Move then {
         session.root is kept.moveTo(^scene, session.root)
+        paint.adopt(^scene, ^screen, session.root, session.w, session.h)
     } else {
         loadDocument(^session, ^scene)
     }
@@ -199,11 +200,6 @@ function runDocument(^session :: Session, ^kept :: Scene) {
     # One turn of this loop is one event. Whatever handling it allocates is
     # gone before the next, and with nothing to do it sleeps.
     do {
-        if scene.sparse() then {
-            session.root is scene.moveTo(^kept, root)
-            session.leave is Leave.Move
-            return
-        }
         if scene.dirty then {
             const began is time.monotonic()
             const damage is paint.refresh(^scene, ^screen, root, w, h)
@@ -216,6 +212,14 @@ function runDocument(^session :: Session, ^kept :: Scene) {
                 const us is (time.monotonic() - began) // 1000
                 @print("frame {session.frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
             }
+        }
+
+        # Only here, where the canvas shows the scene as it is, can the next
+        # block take the canvas over without drawing.
+        if scene.sparse() then {
+            session.root is scene.moveTo(^kept, root)
+            session.leave is Leave.Move
+            return
         }
 
         const event is host.waitEvent()
