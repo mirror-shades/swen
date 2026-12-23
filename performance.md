@@ -59,31 +59,40 @@ order of the three stayed the same for changing one word.
 ## On the real desktop, 2026-12-23
 
 Under Hyprland 0.57 on a 3840x2160 screen at scale 2. Each program had one window of 1280x720
-with 500 boxes on an empty workspace, where the pictures of both come at up to 60 a second or
-more. CPU ms per change: the program (Swen and the app together), then the display side
-(Hyprland and Xwayland). Two runs each, which differed by up to 10%, most often less. What
-Hyprland uses anyway is taken off.
+units with 500 boxes on an empty workspace. CPU ms per change: the program (Swen and the app
+together), then Hyprland, without what it uses anyway. Two runs each, within 8% of each other
+in all but one case.
 
-| Change | Swen, Wayland | the same through SDL | Swen, XWayland | Qt Widgets, Wayland |
-| --- | --- | --- | --- | --- |
-| One word, 60 a second | 0.3 + 0.8 | 0.7 + 0.8 | 0.3 + 1.0 | 0.3 + 0.7 |
-| Scrolled | **1.7 + 1.4** | 4.3 + 0.9 | 1.9 + 1.8 | 11.7 + 2.2 |
-| Every color | **2.0 + 1.6** | 4.1 + 0.8 | 2.1 + 1.9 | 8.9 + 2.4 |
-| GPU ms, one word | 0.2 | 5.5 | 0.2 | under 0.1 |
-| GPU ms, scrolled | 4.7 | 6.8 | 6.1 | **2.8** |
-| Memory, MB, with the app | **13** | 52 | **13** | 32 |
+**An earlier table here was wrong.** SDL counts a window in pixels on this screen, so Swen drew
+2560x1440 through SDL and 1280x720 through shared memory, and the two were compared as equals.
+Memory left out what is shared with Hyprland. Here the pixels were checked for Swen, Qt draws
+for the screen's scale by itself, and shared memory is counted.
 
-Qt on Wayland is shown with as many pixels as Swen (`QT_SCALE_FACTOR=0.5`). By itself it draws
-for the screen's scale, which is four times as many, and took 20 + 6 to 7 for large changes.
-**Swen has no device scale yet**, so its window is stretched and less sharp. Through XWayland
-Qt took 0.2 + 1.0, 12.4 + 2.5 and 8.2 + 2.4.
+At the screen's full resolution, 2560x1440 pixels. **The processor was held at 1.1 GHz to save
+power, so compare within the table only;** at full speed all of it is several times faster.
 
-- **For one small change Swen and Qt are level** on Wayland, at 1.0 ms: the runs overlap.
-  Hyprland's part is most of it.
-- **SDL's way is no longer used on Wayland.** It sends the whole window through the GPU,
-  whatever changed. [How it is done now](./protocol.md).
-- Large changes take Hyprland more GPU time for Swen than for Qt. Why is not known; Qt also
-  made more of them in a second (80 and 105 against 55), and a busier GPU runs at a higher clock.
+| Change | Swen | Swen through SDL | Qt Widgets |
+| --- | --- | --- | --- |
+| One word, 60 a second | **1.0 + 2.5** | 2.4 + 2.5 | 1.1 + 2.6 |
+| Scrolled | 28 + 13 | **22 + 3** | 52 + 7 |
+| Every color | 20 + 13 | **22 + 3** | 40 + 9 |
+| GPU ms, one word | **0.4** | 8.1 | 1.1 |
+| GPU ms, scrolled | 16 | **12** | 17 |
+| Memory, MB, with the app | 56 | 51, and more on the GPU | 54 |
+
+- **For one word** Swen takes 6% less than Qt, and 30% less than through SDL.
+- **For large changes** it takes about a third less than Qt, but **a third to two thirds more
+  than through SDL**: Hyprland has to take in 14 MB for each frame, where SDL hands over a
+  picture that is on the GPU already. For Qt, which shares memory too, Hyprland takes less
+  than for Swen. Why is not known.
+
+With 1280x720 pixels for both (`QT_SCALE_FACTOR=0.5`), at full speed, the same day:
+
+| Change | Swen | Qt Widgets |
+| --- | --- | --- |
+| One word, 60 a second | 0.3 + 0.8 | 0.3 + 0.7 |
+| Scrolled | **1.7 + 1.4** | 11.7 + 2.2 |
+| Every color | **2.0 + 1.6** | 8.9 + 2.4 |
 
 The launcher with 3,000 names, medians of 7 starts, without key presses. Swen on Wayland
 still drew through SDL here:
@@ -93,7 +102,7 @@ still drew through SDL here:
 | Until it is shown | 21 ms | 20 ms | 113 ms |
 | CPU, the program's and the display's | 12 + 1 ms | 8 + 2 ms | 149 + 133 ms |
 
-It is not the same work: rofi draws four times the pixels for this screen, and opens a surface
+It is not the same work: how many pixels each drew was not checked, and rofi opens a surface
 of its own that Hyprland animates, while Swen's window is already open. rofi's time is until
 Hyprland reports the surface, and Swen's until its last frame is handed over.
 

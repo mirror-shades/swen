@@ -39,6 +39,10 @@ things to get right:
   may have read it from the connection by then, and `poll` would not see it.
 - SDL repeats held keys on Wayland by its own timer, so `poll` needs a short time
   limit while a key is down.
+- On Wayland a wait is announced (`waitBegin`). SDL has a second thread, for moving cursors,
+  that reads the same connection, and what it read for Swen stayed unseen until something
+  else came: 2 or 3 of 24 resizes in a row, and keys and clicks come the same way. Now
+  none of 96.
 - Where SDL gives no connection to wait on, Swen looks for messages every 8 ms
   instead, which costs a little when idle.
 
@@ -69,15 +73,18 @@ So on Wayland the canvas is now memory shared with the server (`host.zig`, *page
   what it missed. There are at most four; when all are out, Swen draws on the last one,
   since a server that shows nothing of the window may never give one back.
 - What the server says about SDL's surface goes to a queue that nobody reads, so SDL never
-  hears of shown frames after the first. SDL also no longer hears which screen the window
-  is on; device scale will need that.
+  hears of shown frames after the first. The screen's scale reaches SDL another way.
 - A surface of our own above SDL's works too, but Hyprland took twice as long for large
   changes. It may blur what is behind such surfaces; that is a guess.
 
 A server without `wl_shm`, or with surfaces older than version 4, still gets SDL's way.
-[What it gives](./performance.md#on-the-real-desktop-2026-12-23): one word costs 1.0 ms in place
-of 1.5, large changes 3.1 to 3.6 in place of 4.8 to 5.3, and Swen takes 13 MB with an app in
-place of 52.
+[What it gives](./performance.md#on-the-real-desktop-2026-12-23): one word costs 30% less than
+through SDL at the same resolution, but large changes at scale 2 cost a third to two thirds more.
+
+**Scale.** SDL is told not to count in pixels (`SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY`); by default it
+does, and says so only after the first frame. The scene and apps keep their units, and only
+`host.zig` turns lengths into pixels. Text is measured as large as it is drawn. When the scale is
+not whole, damage grows to whole pixels.
 
 ## Messages
 

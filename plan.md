@@ -20,7 +20,8 @@
 - Everything is drawn on the CPU, and what is turned, scaled or not ASCII by Cairo.
   [rendering.md](./rendering.md) is the plan for replacing it. `src/render/skia_shim.cpp`, from the Zig version, is not built.
 - Apps are not put in a sandbox: [security.md](./security.md).
-- No device scale.
+- Boxes whose edges fall between pixels are drawn by Cairo, with soft edges. On a screen with a
+  scale such as 1.25 that is most of them.
 
 ## Next: speed
 

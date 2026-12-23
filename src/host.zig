@@ -15,6 +15,9 @@ const c = @cImport({
 
 var surface: ?*c.cairo_surface_t = null;
 var cr: ?*c.cairo_t = null;
+/// Pixels to a unit of the scene, whose lengths all come in here unscaled.
+var scale: f64 = 1;
+/// The canvas, in pixels.
 var canvas_w: i32 = 0;
 var canvas_h: i32 = 0;
 /// A 1x1 canvas for fonts, which are needed before there is anything to draw on.
@@ -152,9 +155,11 @@ var layered: usize = 0;
 
 const memory = std.heap.c_allocator;
 
-pub fn canvasOpen(w: i64, h: i64) bool {
+/// Opens a canvas for this many units.
+pub fn canvasOpen(wide: i64, high: i64) bool {
     canvasClose();
-    if (w < 1 or h < 1 or w > 16384 or h > 16384) return false;
+    const w = toPixels(wide) orelse return false;
+    const h = toPixels(high) orelse return false;
     if (shm != null) {
         const p = pageMake(@intCast(w), @intCast(h)) orelse return false;
         canvas_w = @intCast(w);
@@ -197,6 +202,60 @@ pub fn canvasOpen(w: i64, h: i64) bool {
     return true;
 }
 
+fn toPixels(units: i64) ?i64 {
+    if (units < 1 or units > 16384) return null;
+    const n = @round(@as(f64, @floatFromInt(units)) * scale);
+    return if (n < 1 or n > 16384) null else @intFromFloat(n);
+}
+
+pub fn scaleNow() f64 {
+    return scale;
+}
+
+/// Sets how many pixels a unit has. The canvas must be opened again after it, and
+/// all text measured.
+pub fn setScale(to: f64) bool {
+    if (!(to >= 0.5 and to <= 8)) return false;
+    scale = to;
+    return true;
+}
+
+/// The last place at or before this one, in units, where a pixel begins.
+pub fn pixelBefore(v: f64) f64 {
+    return @floor(v * scale) / scale;
+}
+
+/// The first at or after it where one ends.
+pub fn pixelAfter(v: f64) f64 {
+    return @ceil(v * scale) / scale;
+}
+
+/// The number in a text, or 0.
+pub fn numberOf(text: []const u8) f64 {
+    return std.fmt.parseFloat(f64, text) catch 0;
+}
+
+/// Takes on the scale of the window's screen. True if it was another.
+pub fn followScale() bool {
+    const now = windowScale();
+    return now != scale and setScale(now);
+}
+
+fn windowScale() f64 {
+    if (window == null) return scale;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var pw: c_int = 0;
+    var ph: c_int = 0;
+    c.SDL_GetWindowSize(window, &w, &h);
+    c.SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    if (w < 1 or h < 1 or pw < 1 or ph < 1) return scale;
+    // Pixels are whole and Wayland counts scales in 120ths, so the longer side tells.
+    const ratio = if (w > h) @as(f64, @floatFromInt(pw)) / @as(f64, @floatFromInt(w)) else @as(f64, @floatFromInt(ph)) / @as(f64, @floatFromInt(h));
+    const to = @round(ratio * 120) / 120;
+    return if (to >= 0.5 and to <= 8) to else scale;
+}
+
 /// The window's memory, if it is as large as the canvas and has Cairo's pixels.
 fn windowPixels(w: i64, h: i64) ?*c.SDL_Surface {
     if (window == null) return null;
@@ -207,9 +266,11 @@ fn windowPixels(w: i64, h: i64) ?*c.SDL_Surface {
     return p;
 }
 
-/// False if the window took its memory back. The canvas must be opened again then,
-/// and all of it painted. Asks the window, so it holds until the next event is taken.
+/// False if the window took its memory back or has another scale. The canvas must be
+/// opened again then, and all of it painted. Asks the window, so it holds until the
+/// next event is taken.
 pub fn canvasKept() bool {
+    if (windowScale() != scale) return false;
     if (!straight) return true;
     const p: *c.SDL_Surface = c.SDL_GetWindowSurface(window) orelse return false;
     return p.userdata == @as(?*anyopaque, &mark) and p.w == canvas_w and p.h == canvas_h;
@@ -451,8 +512,7 @@ fn pagePresent() void {
 /// Starts repainting one rectangle: restricts drawing to it, and clears it unless
 /// what comes first fills it anyway. `paintEnd` must follow.
 pub fn paintBegin(x0: f64, y0: f64, x1: f64, y1: f64, clear: bool) void {
-    const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
-    painted = around(x0, y0, x1, y1, all);
+    painted = pixelsOf(x0, y0, x1, y1);
     uncleared = clear;
     pageFree();
     narrowTo(painted);
@@ -462,7 +522,19 @@ pub fn paintEnd() void {
     clearNow();
 }
 
-pub fn setMatrix(a: f64, b: f64, cc: f64, d: f64, e: f64, f: f64) bool {
+/// The pixels of a rectangle in units. `paint.doxa` has put its edges between
+/// pixels, but dividing and multiplying may have moved them by a hair.
+fn pixelsOf(x0: f64, y0: f64, x1: f64, y1: f64) Area {
+    const hair = 1.0 / 512.0;
+    const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
+    return around(x0 * scale + hair, y0 * scale + hair, x1 * scale - hair, y1 * scale - hair, all);
+}
+
+/// Where the next box or text goes, and how it is turned. Only the place is scaled
+/// here: what is drawn scales its own size, so that upright things stay simple.
+pub fn setMatrix(a: f64, b: f64, cc: f64, d: f64, tx: f64, ty: f64) bool {
+    const e = tx * scale;
+    const f = ty * scale;
     // A singular matrix would put the context in an error state for good.
     const det = a * d - b * cc;
     if (det == 0 or !std.math.isFinite(det) or !std.math.isFinite(e) or !std.math.isFinite(f)) return false;
@@ -681,7 +753,10 @@ fn fitted(w: f64, h: f64, radius: f64) f64 {
     return @max(0, @min(radius, @min(w, h) / 2));
 }
 
-pub fn fillBox(w: f64, h: f64, radius: f64, rgba: i64, opacity: f64) void {
+pub fn fillBox(wide: f64, high: f64, round: f64, rgba: i64, opacity: f64) void {
+    const w = wide * scale;
+    const h = high * scale;
+    const radius = round * scale;
     const ink = pixels.inkOf(rgba, opacity);
     if (ink >> 24 == 0 or area.empty()) return;
     const r = fitted(w, h, radius);
@@ -716,7 +791,10 @@ pub fn clipBegin() void {
 /// Restricts what follows to a box. Straight edges narrow the area. Where an edge
 /// goes through pixels they are held, drawn on as if there were no clip, and mixed
 /// with what they were at the end. So Cairo never has to clip to a shape.
-pub fn clipBox(w: f64, h: f64, radius: f64) void {
+pub fn clipBox(wide: f64, high: f64, round: f64) void {
+    const w = wide * scale;
+    const h = high * scale;
+    const radius = round * scale;
     if (!(w > 0 and h > 0)) return narrowTo(area.meet(.{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 }));
     const r = fitted(w, h, radius);
     if (plain(w, h)) |b| {
@@ -807,12 +885,12 @@ pub fn clipEnd() void {
     if (!std.meta.eql(area, e.area)) narrowTo(e.area);
 }
 
-/// Starts a layer for what will be drawn inside a box, in canvas pixels. It is only
-/// as big as what can be seen of the box.
+/// Starts a layer for what will be drawn inside a box, seen from the canvas's
+/// corner. It is only as big as what can be seen of the box.
 pub fn layerBegin(x0: f64, y0: f64, x1: f64, y1: f64) void {
     enter();
     // One more pixel on each side for antialiasing.
-    narrowTo(around(x0 - 1, y0 - 1, x1 + 1, y1 + 1, area));
+    narrowTo(around(x0 * scale - 1, y0 * scale - 1, x1 * scale + 1, y1 * scale + 1, area));
     if (area.empty()) return;
     if (!roomFor(area.size())) return;
     cairoTurn();
@@ -1141,30 +1219,31 @@ fn cText(text: []const u8) ?[:0]u8 {
 }
 
 pub fn textWidth(text: []const u8, size: f64) f64 {
-    // Measured untransformed.
-    const font = fontFor(size, .{ 1, 0, 0, 1 }) orelse return 0;
+    // Measured untransformed, but as large as it will be drawn: letters stand on
+    // whole pixels, so twice the size is not twice the width.
+    const font = fontFor(size * scale, .{ 1, 0, 0, 1 }) orelse return 0;
     if (lettersFor(font, text)) |all| {
         var sum: i64 = 0;
         for (text) |b| sum += all[b].advance;
-        return @floatFromInt(sum);
+        return @as(f64, @floatFromInt(sum)) / scale;
     }
     const z = cText(text) orelse return 0;
     defer memory.free(z);
     var extents: c.cairo_text_extents_t = undefined;
     c.cairo_scaled_font_text_extents(font.font, z.ptr, &extents);
-    return extents.x_advance;
+    return extents.x_advance / scale;
 }
 
 pub fn textHeight(size: f64) f64 {
-    const font = fontFor(size, .{ 1, 0, 0, 1 }) orelse return 0;
-    return font.ascent + font.descent;
+    const font = fontFor(size * scale, .{ 1, 0, 0, 1 }) orelse return 0;
+    return (font.ascent + font.descent) / scale;
 }
 
 /// Draws one line with its top left corner at the origin.
 pub fn drawText(text: []const u8, size: f64, rgba: i64, opacity: f64) void {
     const ink = pixels.inkOf(rgba, opacity);
     if (ink >> 24 == 0 or area.empty()) return;
-    const font = fontFor(size, matrix[0..4].*) orelse return;
+    const font = fontFor(size * scale, matrix[0..4].*) orelse return;
     if (drawLetters(font, text, ink)) return;
     const z = cText(text) orelse return;
     defer memory.free(z);
@@ -1174,9 +1253,11 @@ pub fn drawText(text: []const u8, size: f64, rgba: i64, opacity: f64) void {
     var x: f64 = 0;
     var y: f64 = font.ascent;
     // Upright text sits on a whole pixel. Between two, Cairo loses the faint
-    // edge of a glyph when only part of it is repainted.
+    // edge of a glyph when only part of it is repainted. It also has to stand still
+    // on a screen where a unit is a pixel and a half.
     if (font.key[2] == 0 and font.key[3] == 0) {
         c.cairo_user_to_device(cr, &x, &y);
+        x = @round(x);
         y = @round(y);
         c.cairo_device_to_user(cr, &x, &y);
     }
@@ -1187,7 +1268,7 @@ pub fn drawText(text: []const u8, size: f64, rgba: i64, opacity: f64) void {
 /// False if Cairo must do it.
 fn drawLetters(f: *ScaledFont, text: []const u8, ink: u32) bool {
     if (cairo_only) return false;
-    var x: i64 = whole(matrix[4]) orelse return false;
+    var x: i64 = whole(@round(matrix[4])) orelse return false;
     const y: i32 = whole(@round(matrix[5] + f.ascent)) orelse return false;
     const all = lettersFor(f, text) orelse return false;
     ownTurn();
@@ -1237,6 +1318,9 @@ pub fn savePng(path: []const u8) bool {
 // ---- window
 
 pub fn displayOpen() bool {
+    // SDL's version 2 on top of 3 counts a window in pixels on Wayland, and says so
+    // only after the first frame. Without this it tells units and pixels apart.
+    _ = c.SDL_SetHint("SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY", "0");
     return c.SDL_Init(c.SDL_INIT_VIDEO) == 0;
 }
 
@@ -1267,7 +1351,7 @@ pub fn displayRate() i64 {
 pub fn windowOpen(w: i64, h: i64) bool {
     if (w < 1 or h < 1 or w > 16384 or h > 16384) return false;
     const centered = c.SDL_WINDOWPOS_CENTERED;
-    window = c.SDL_CreateWindow("swen", centered, centered, @intCast(w), @intCast(h), c.SDL_WINDOW_RESIZABLE);
+    window = c.SDL_CreateWindow("swen", centered, centered, @intCast(w), @intCast(h), c.SDL_WINDOW_RESIZABLE | c.SDL_WINDOW_ALLOW_HIGHDPI);
     if (window == null) return false;
     stale_all = true;
     c.SDL_StartTextInput();
@@ -1277,17 +1361,18 @@ pub fn windowOpen(w: i64, h: i64) bool {
     return c.SDL_GetWindowSurface(window) != null;
 }
 
-/// Marks a repainted part of the canvas, in whole pixels, for the next `present`.
+/// Marks a repainted part of the canvas for the next `present`.
 pub fn upload(x0: f64, y0: f64, x1: f64, y1: f64) void {
     if (stale_count == stale.len) {
         stale_all = true;
         return;
     }
+    const a = pixelsOf(x0, y0, x1, y1);
     stale[stale_count] = .{
-        .x = @intFromFloat(x0),
-        .y = @intFromFloat(y0),
-        .w = @intFromFloat(x1 - x0),
-        .h = @intFromFloat(y1 - y0),
+        .x = a.x0,
+        .y = a.y0,
+        .w = a.x1 - a.x0,
+        .h = a.y1 - a.y0,
     };
     stale_count += 1;
 }
@@ -1491,12 +1576,37 @@ extern "c" fn XEventsQueued(*anyopaque, c_int) c_int;
 /// Whether an event has been read from the display's connection and not been taken:
 /// `poll` would not see it. Presenting reads them along the way, and SDL says once
 /// in a while that there are none only to end a round of asking.
-pub fn holdsEvents() bool {
+fn holdsEvents() bool {
     if (c.SDL_PeepEvents(null, 0, c.SDL_PEEKEVENT, c.SDL_FIRSTEVENT, c.SDL_LASTEVENT) > 0) return true;
     var info: c.SDL_SysWMinfo = undefined;
     info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
     if (c.SDL_GetWindowWMInfo(window, &info) == 0 or info.subsystem != c.SDL_SYSWM_X11) return false;
     return XEventsQueued(@ptrCast(info.info.x11.display orelse return false), 0) > 0;
+}
+
+/// The connection that was announced to be waited on.
+var awaited: ?*c.struct_wl_display = null;
+
+/// To be asked right before sleeping: false if something is here already. `waitEnd`
+/// must follow. On Wayland SDL has a second thread, for moving cursors, that reads the
+/// same connection. What it read for us stayed in libwayland, unseen by `poll`, until
+/// something else came. Once a wait is announced no other thread can read.
+pub fn waitBegin() bool {
+    if (holdsEvents()) return false;
+    if (!on_wayland) return true;
+    var info: c.SDL_SysWMinfo = undefined;
+    info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
+    if (c.SDL_GetWindowWMInfo(window, &info) == 0) return true;
+    const display = info.info.wl.display orelse return true;
+    if (c.wl_display_prepare_read(display) != 0) return false;
+    _ = c.wl_display_flush(display);
+    awaited = display;
+    return true;
+}
+
+pub fn waitEnd() void {
+    if (awaited) |display| c.wl_display_cancel_read(display);
+    awaited = null;
 }
 
 /// Whether a key is held that SDL repeats by its own clock, unseen by `poll`.

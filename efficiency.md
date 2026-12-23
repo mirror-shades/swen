@@ -173,14 +173,15 @@ what is left does not depend on the number of boxes (step 6).
 ### 6. The way to the screen
 
 - [x] **Measure it on the real desktop.** [Done](./performance.md#on-the-real-desktop-2026-12-23):
-      SDL sends the whole window through the GPU for every change. That costs 1.5 ms of CPU and
-      5 of GPU for one word, half of a large change, and 37 MB.
+      SDL sends the whole window through the GPU for every change, however small.
 - [x] **Shared memory on Wayland**, telling Hyprland which part changed.
-      [Done](./protocol.md): one word takes 1.0 ms in place of 1.5, as in Qt, large changes a
-      third less, and Swen with an app 13 MB in place of 52. An earlier trial was slow because
-      SDL marks the whole window as changed after every frame.
-- [ ] **Device scale.** On a screen with scale 2 Swen is stretched. Drawn sharp it has four
-      times the pixels.
+      [Done](./protocol.md): one word takes 30% less CPU than through SDL and a twentieth of the
+      GPU. An earlier trial was slow because SDL marks the whole window as changed after every
+      frame.
+- [x] **Device scale.** Drawn for the screen's scale, whole or not, and sharp.
+- [ ] **Large changes on Wayland.** At scale 2 they take a third to two thirds more than through
+      SDL, most of it in Hyprland, which takes in 14 MB a frame. It takes half to three
+      quarters of that for Qt, so first find out what differs.
 - [ ] **Make the way from an app shorter.** One word takes Swen 28 us by itself and 58 from an
       app, both processes counted, against 35 in Qt Widgets. The 30 between are messages and
       two processes waking each other. *Not tried.*

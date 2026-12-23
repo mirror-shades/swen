@@ -16,10 +16,17 @@ function blue(v :: int) returns int {
     return v % 256
 }
 
+# The canvas's size in pixels, which are more than its units on a finer screen.
+function pixelsOf(units :: int) returns int {
+    return @int(@float(units) * host.scaleNow() + 0.5)
+}
+
 function snapshot() returns int[] {
     var out :: int[] is []
-    for y while y < H do y += 1 {
-        for x while x < W do x += 1 {
+    const wide is pixelsOf(W)
+    const high is pixelsOf(H)
+    for y while y < high do y += 1 {
+        for x while x < wide do x += 1 {
             @push(out, host.pixel(x, y))
         }
     }
@@ -80,6 +87,16 @@ function alike(a :: int, b :: int) returns tetra {
     return true
 }
 
+# On screens of any scale.
+public function scaled(first_seed :: int) {
+    each scale in [1.25, 1.5, 2.0] {
+        @assert(host.setScale(scale), "scale")
+        repaint(first_seed)
+        if scale == 2.0 then likeCairo(first_seed)
+    }
+    host.setScale(1.0)
+}
+
 # Repainting only the damage must leave the same pixels as painting it all.
 public function repaint(first_seed :: int) {
     var seed is first_seed
@@ -101,7 +118,7 @@ public function repaint(first_seed :: int) {
             const full is snapshot()
             each v at p in partial {
                 if v != full[p] and not alike(v, full[p]) then {
-                    @panic("seed {first_seed} step {i}: pixel {p % W},{p // W} is {v} after a partial repaint, {full[p]} after a full one")
+                    @panic("scale {host.scaleNow()} seed {first_seed} step {i}: pixel {p % pixelsOf(W)},{p // pixelsOf(W)} is {v} after a partial repaint, {full[p]} after a full one")
                 }
             }
         }
@@ -159,22 +176,24 @@ function movedTurn(^kept :: Scene, start :: int, ^seed :: int, where_ :: string,
     return s.moveTo(^kept, root)
 }
 
-function words(from_x :: float, y :: float) {
+function words(from_x :: float, x :: float, y :: float) {
     host.paintBegin(from_x, 0.0, 160.0, 120.0, true)
-    host.setMatrix(1.0, 0.0, 0.0, 1.0, 40.25, y)
+    host.setMatrix(1.0, 0.0, 0.0, 1.0, x, y)
     host.drawText("gy 858", 16.0, 4294967295, 1.0)
     host.paintEnd()
 }
 
 # Repainting any part of a text leaves it as it was, wherever it sits.
 function partOfText() {
-    each y in [40.0, 40.25, 40.5, 40.75] {
-        words(0.0, y)
-        const whole is snapshot()
-        for cut is 38 while cut < 95 do cut += 1 {
-            words(@float(cut), y)
-            each v at p in snapshot() {
-                if not alike(v, whole[p]) then @panic("text at {y} repainted from {cut}: pixel {p % W},{p // W} is {v}, not {whole[p]}")
+    each x in [40.0, 40.25, 40.5, 40.75] {
+        each y in [40.0, 40.5] {
+            words(0.0, x, y)
+            const whole is snapshot()
+            for cut is 38 while cut < 95 do cut += 1 {
+                words(@float(cut), x, y)
+                each v at p in snapshot() {
+                    if not alike(v, whole[p]) then @panic("text at {x},{y} repainted from {cut}: pixel {p % W},{p // W} is {v}, not {whole[p]}")
+                }
             }
         }
     }
@@ -202,10 +221,10 @@ public function likeCairo(first_seed :: int) {
             }
             host.drawWithCairo(false)
             var apart is 0
-            for p while p < W * H do p += 1 {
+            for p while p < @length(pictures[0]) do p += 1 {
                 if not alike(pictures[0][p], pictures[1][p]) then apart += 1
             }
-            @assert(apart < 100, "seed {first_seed} step {i}: {apart} pixels differ from Cairo's")
+            @assert(apart < 100 * @length(pictures[0]) // (W * H), "seed {first_seed} step {i}: {apart} pixels differ from Cairo's")
         }
     }
     @assert(host.canvasOk(), "cairo reported an error")
@@ -322,8 +341,68 @@ function odd() {
     @assert(host.pixel(80, 60) == 4278190335 and host.canvasOk(), "the background again")
 }
 
+# A picture at scale 2 is the one at scale 1 of everything twice as large, and a text
+# keeps its size to within the pixels that its letters stand on.
+function doubled() {
+    var pictures :: int[][] is []
+    var widths :: float[] is []
+    each scale in [1.0, 2.0] {
+        const by is 3.0 - scale
+        host.setScale(scale)
+        var s is Scene.new()
+        var layout is Layout.new()
+        const doc is markup.load(^s, "root \{ system \{\} desktop \{ background (30, 60, 90, 255) \} \}", W, H)
+        s.setSize(doc.desktop, 80.0 * by, 60.0 * by)
+        const box is s.create(.Rect, 0)
+        s.setSize(box, 50.5 * by, 30.0 * by)
+        s.setPosition(box, 10.0 * by, 5.0 * by)
+        s.setRadius(box, 7.0 * by)
+        s.setClip(box, true)
+        s.setOpacity(box, 0.75)
+        s.setFill(box, rgba(200, 90, 20, 255))
+        s.insert(doc.desktop, box, -1)
+        const word is s.create(.Text, 0)
+        s.setTextSize(word, 14.0 * by)
+        s.setBody(word, "Mixed gy")
+        s.setPosition(word, 6.0 * by, 4.0 * by)
+        s.setInk(word, rgba(255, 255, 255, 255))
+        s.insert(box, word, -1)
+        @assert(host.canvasOpen(@int(80.0 * by), @int(60.0 * by)), "canvas")
+        paint.refresh(^s, ^layout, doc.root, 80.0 * by, 60.0 * by)
+        @push(widths, s.w[word] / by)
+        var out :: int[] is []
+        for y while y < 120 do y += 1 {
+            for x while x < 160 do x += 1 {
+                @push(out, host.pixel(x, y))
+            }
+        }
+        @push(pictures, out)
+        if scale == 2.0 then {
+            # Another screen: the text is measured again and nothing else is needed.
+            host.setScale(1.5)
+            s.remeasure()
+            @assert(host.canvasOpen(80, 60), "canvas")
+            s.move(doc.root)
+            paint.refresh(^s, ^layout, doc.root, 80.0, 60.0)
+            const carried is snapshot()
+            var blank is Layout.new()
+            @assert(host.canvasOpen(80, 60), "canvas")
+            paint.refresh(^s, ^blank, doc.root, 80.0, 60.0)
+            each v at p in snapshot() {
+                if not alike(v, carried[p]) then @panic("a new scale: pixel {p % 240},{p // 240} is {carried[p]}, not {v}")
+            }
+        }
+    }
+    host.setScale(1.0)
+    @assert(widths[0] == widths[1], "widths {widths}")
+    each v at p in pictures[0] {
+        if v != pictures[1][p] then @panic("scale 2: pixel {p % 160},{p // 160} is {pictures[1][p]}, not {v}")
+    }
+}
+
 public function run() {
     odd()
+    doubled()
     covered()
     scattered()
     @assert(host.canvasOpen(W, H), "canvas")

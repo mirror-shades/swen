@@ -20,6 +20,7 @@ commands:
 
 options:
   --size WxH    the screen size markup sees (default: 1280x720; run: the display)
+  --scale N     shot: pixels to a unit, such as 2 or 1.25 (run: the screen's)
   --stats       print a line for every frame drawn
   --hz N        draw at most N frames a second (default: as many as the screen
                 shows); 0 draws every change by itself
@@ -38,6 +39,7 @@ struct Options {
     public height :: int,
     public stats :: tetra,
     public hz :: int,
+    public scale :: float,
     public launcher :: string,
 }
 
@@ -55,7 +57,7 @@ function digits(text :: string) returns int {
 }
 
 function readOptions() returns Options {
-    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false, hz is -1, launcher is "" }
+    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false, hz is -1, scale is 1.0, launcher is "" }
     const args is process.args()
     var i is 1
     while i < @length(args) {
@@ -67,6 +69,10 @@ function readOptions() returns Options {
             const rate is if i < @length(args) then args[i] else ""
             o.hz is digits(rate)
             if o.hz == 0 and rate != "0" then fail("--hz needs a number such as 60")
+        } else if arg == "--scale" then {
+            i += 1
+            o.scale is host.numberOf(if i < @length(args) then args[i] else "")
+            if not host.setScale(o.scale) then fail("--scale needs a number from 0.5 to 8")
         } else if arg == "--launcher" then {
             i += 1
             o.launcher is if i < @length(args) then args[i] else ""
@@ -236,9 +242,11 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
     do {
         const event is host.takeEvent()
         # The canvas is the window's own memory, and a window that changes gets new.
+        # Another screen may also have another scale.
         if not host.canvasKept() then {
+            if host.followScale() then scene.remeasure()
             openCanvas(session.w, session.h)
-            scene.touch(root)
+            scene.move(root)
         }
         input.review(^scene, root)
         if scene.dirty then input.frameApp(^scene, root)
@@ -290,7 +298,9 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
             const were_busy is busy
             busy is apps.attend(^scene, root)
             # Once they pause, the frame may be due sooner than it was.
-            wire.sleep(connection, if busy or were_busy or host.holdsEvents() then 0 else patience)
+            const waits is host.waitBegin()
+            wire.sleep(connection, if busy or were_busy or not waits then 0 else patience)
+            host.waitEnd()
         } else if event == 1 then {
             session.leave is Leave.Quit
             return
@@ -352,6 +362,7 @@ function loadDocument(^session :: Session, ^scene :: Scene) {
     if not session.opened then {
         if not host.windowOpen(@int(session.w), @int(session.h)) then fail("cannot open a window: {host.displayError()}")
         session.opened is true
+        host.followScale()
     }
     openCanvas(session.w, session.h)
 }

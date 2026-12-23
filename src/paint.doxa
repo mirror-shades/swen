@@ -15,11 +15,25 @@ public function measure(^scene :: Scene) {
     }
 }
 
+# Moves the edges of rectangles outward to where a pixel ends, if a unit is not a
+# whole number of pixels. Everything in a pixel is painted again or nothing is.
+function toPixels(^areas :: float[]) {
+    const scale is host.scaleNow()
+    if scale == 1.0 or scale == 2.0 then return
+    for i while i < @length(areas) do i += 4 {
+        areas[i] is host.pixelBefore(areas[i])
+        areas[i + 1] is host.pixelBefore(areas[i + 1])
+        areas[i + 2] is host.pixelAfter(areas[i + 2])
+        areas[i + 3] is host.pixelAfter(areas[i + 3])
+    }
+}
+
 # Brings the canvas up to date and returns the rectangles that were repainted,
 # four numbers each.
 public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) returns float[] {
     measure(^scene)
-    const damage is layout.update(^scene, root, width, height)
+    var damage is layout.update(^scene, root, width, height)
+    toPixels(^damage)
     scene.settle()
     # One pass per rectangle: Cairo is several times slower when it clips to a
     # shape made of many.

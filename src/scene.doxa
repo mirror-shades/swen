@@ -833,6 +833,16 @@ public struct Scene {
         this.unmeasured[s] is false
     }
 
+    # Has every text measured again, as for a screen with another scale.
+    public method remeasure() {
+        for s while s < this.slots() do s += 1 {
+            if this.kind[s] == .Text then {
+                this.unmeasured[s] is true
+                this.reshape(s)
+            }
+        }
+    }
+
     public method setPosition(s :: int, x :: float, y :: float) {
         if this.x[s] == x and this.y[s] == y then return
         this.x[s] is x
