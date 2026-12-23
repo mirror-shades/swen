@@ -29,6 +29,8 @@
 - [x] Show only the damaged part of the window, not all of it.
 - [x] Lay out only what changed.
 - [x] Split long flat lists into chunks, so painting can skip most of them.
+- [ ] Make changing thousands of nodes at once cheaper: numbers for nodes in place of
+      text ids, and less work for those out of sight.
 
 ## Next: apps
 

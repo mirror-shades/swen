@@ -21,6 +21,7 @@ doxa run build.doxa -- test      # builds and runs the tests
 doxa run build.doxa -- demo      # builds bin/swen-demo, an app to run beside `swen run`
 doxa run build.doxa -- apps      # tests connected apps; build swen and the demo first
 doxa run build.doxa -- bench     # builds and runs the benchmark
+doxa run build.doxa -- race      # compares with Qt in detail; takes 2 minutes
 doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minutes
 ```
 

@@ -42,7 +42,9 @@ order of the three stayed the same for changing one word.
 
 ## What it says
 
-- **Swen has the cheapest small and big changes at every size here.**
+- **Swen has the cheapest small and big changes at every size here.** The recolouring
+  figures for Qt are too high in big scenes: each label asks for its own repaint. The
+  detailed comparison below does it better, and there Qt wins with many boxes.
 - **Keeping positions mattered most in big scenes.** Following one changed word among
   10,000 boxes takes about 3 us. Laying everything out took 18,264 us. The kept
   positions cost about 7 MB with 10,000 boxes.
@@ -53,6 +55,70 @@ order of the three stayed the same for changing one word.
 - **Sending only the changed part mattered.** Swen used to copy the whole window for
   every change: one word among 100 boxes cost 3.4 + 2.2 ms, against 0.7 + 0.3 for Qt
   in the same run.
+
+## Swen and Qt in detail
+
+`doxa run build.doxa -- race`, 2026-12-22, same machine. Each change follows the last
+as fast as it can. CPU time in milliseconds per change, the X server's included, as
+medians of three runs. *Swen app* is an app in its own process, with both processes
+counted. Qt Widgets has a self-painting widget for every box, and Qt Quick a
+`Rectangle` with a `Text`, on its software renderer.
+
+500 boxes, all visible, as a well-made app would have:
+
+| Change | Swen | Swen app | Qt Widgets | Qt Quick |
+| --- | --- | --- | --- | --- |
+| One word | 0.08 | 0.21 | 0.11 | 2.2 |
+| One box dragged over the others | 0.13 | 0.23 | 0.29 | 1.5 |
+| Everything scrolled by 3 pixels | 14 | 9 | 23 | 31 |
+| 20 boxes replaced | 1.4 | 1.5 | 3.6 | 3.9 |
+| Every word | 13 | 19 | 24 | 32 |
+| Every colour | 13 | 15 | 19 | 18 |
+| Every colour, rounded boxes | 18 | 22 | 20 | 27 |
+| Every colour, half transparent | 16 | 14 | 17 | 25 |
+| 100 large see-through boxes in a pile | 31 | 25 | 40 | 36 |
+| Memory | 15 MB | 19 MB | 28 MB | 39 MB |
+
+**Runs differ by up to half, and a repeat put Widgets ahead in four of the large
+changes.** So those were measured again, 16 times, Swen and Widgets in turn:
+
+| Change | Swen's cost against Widgets | Likely range | Swen cheaper in |
+| --- | --- | --- | --- |
+| Every word | 0.65 | 0.60-0.76 | 15 of 16 |
+| Every colour | 0.61 | 0.57-0.68 | 16 of 16 |
+| Scrolled | 0.84 | 0.67-0.95 | 14 of 16 |
+| Half transparent | 0.83 | 0.72-0.98 | 12 of 16 |
+| **Rounded** | 0.98 | 0.81-1.10 | 8 of 16: **a tie** |
+
+Where the app looks cheaper than Swen alone, that is noise too.
+
+5,000 boxes, 4,500 of them out of sight:
+
+| Change | Swen | Swen app | Qt Widgets | Qt Quick |
+| --- | --- | --- | --- | --- |
+| One word | 0.11 | 0.18 | 0.44 | 91 |
+| One box dragged | 0.11 | 0.25 | 0.81 | 92 |
+| Scrolled | 15 | 17 | 36 | 226 |
+| 20 replaced | 1.1 | 1.6 | 26 | 111 |
+| Every visible word | 14 | 14 | 25 | 121 |
+| **Every colour** | 32 | 36 | **22** | 150 |
+| **Every colour, rounded** | 39 | 44 | **23** | 119 |
+| **Every colour, half transparent** | 29 | 41 | **20** | 57 |
+| Memory | 30 MB | 32 MB | 33 MB | 75 MB |
+
+50,000 boxes, one run: one word 0.10 in Swen and 6.9 in Widgets; 20 replaced 1.6 and
+191; every colour **205 and 41**; memory **155 MB and 74 MB**. Qt Quick did not finish in
+50 seconds.
+
+For 15 seconds without a pause, 10,552 replacements of 20 boxes took Swen from 14.6 to
+14.8 MB, and 143,315 changed words from 14.6 to 15.7 MB.
+
+- **Swen loses when very many nodes change at once.** Finding each by its id, setting
+  it and following the change takes 2 to 3 us a box, seen or not; drawing does not grow.
+  The text ids cost most of it.
+- **The slowest 1% of large changes take about twice the median**, in all four.
+- **Qt Quick is at a disadvantage.** It is made for the GPU, and an app with thousands
+  of rows would use a list view that makes only the visible ones.
 
 ## Why Qt is quick
 

@@ -1,0 +1,162 @@
+# Swen's side of the detailed comparison with Qt. compare/race.py says what each
+# case does. As "own" it draws by itself; as "app" it sends the same changes to a
+# running Swen and waits until they are shown.
+
+module host from "./host.zig"
+module markup from "./markup.doxa"
+module paint from "./paint.doxa"
+module patch from "./patch.doxa"
+module protocol from "./protocol.doxa"
+module wire from "./wire.zig"
+module clock from "./clock.zig"
+import Patch from "./patch.doxa"
+import Scene, rgba from "./scene.doxa"
+import Layout from "./layout.doxa"
+import file, process, time from @std()
+
+const SEEN is 500
+
+function least(a :: int, b :: int) returns int {
+    return if a < b then a else b
+}
+
+function colorOf(i :: int, step :: int, alpha :: int) returns int {
+    return rgba((i + step) % 16 * 12, 90, 120, alpha)
+}
+
+function change(name :: string, step :: int, count :: int) returns Patch[] {
+    var batch :: Patch[] is []
+    const seen is least(count, SEEN)
+    if name == "word" then @push(batch, patch.setText("t{step * 7 % seen}", "n {1000 + step}"))
+    if name == "drag" then @push(batch, patch.setPosition("d", @float(step * 5 % 1200), @float(step * 3 % 680)))
+    if name == "scroll" then @push(batch, patch.setPosition("g", 0.0, @float(-(step % 100) * 3)))
+    if name == "churn" then {
+        for k while k < 20 do k += 1 {
+            const i is (step * 20 + k) % seen
+            @push(batch, patch.removeNode("b{i}"))
+            @push(batch, patch.insertChild("g", -1, "rect \{ id b{i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({(i + step) % 16 * 12}, 90, 120, 255) nodes [ text \{ id t{i} position (0, 5) text_size 12 color (255, 255, 255, 255) body \"n {step}\" \} ] \}"))
+        }
+    }
+    if name == "words" then {
+        for i while i < seen do i += 1 {
+            @push(batch, patch.setText("t{i}", "n {1000 + (i + step) % 1000}"))
+        }
+    }
+    if name == "pile" then {
+        for i while i < 100 do i += 1 {
+            @push(batch, patch.setBackground("b{i}", colorOf(i, step, 128)))
+        }
+    }
+    if name == "colours" or name == "round" or name == "clear" then {
+        const alpha is if name == "clear" then 128 else 255
+        for i while i < count do i += 1 {
+            @push(batch, patch.setBackground("b{i}", colorOf(i, step, alpha)))
+        }
+    }
+    return batch
+}
+
+# What a case needs before it is timed.
+function before(name :: string, count :: int) returns Patch[] {
+    var batch is [patch.setPosition("g", 0.0, 0.0), patch.setPosition("d", 0.0, 0.0)]
+    if name == "pile" then {
+        for i while i < 100 do i += 1 {
+            @push(batch, patch.setSize("b{i}", 640.0, 360.0))
+            @push(batch, patch.setBackground("b{i}", colorOf(i, 0, 128)))
+        }
+    }
+    if name == "round" or name == "clear" then {
+        for i while i < count do i += 1 {
+            @push(batch, patch.setProperty("b{i}", "radius", if name == "round" then "8" else "0"))
+        }
+    }
+    return batch
+}
+
+function show(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, number :: int, batch :: Patch[]) {
+    if own then {
+        const errors is patch.apply(^s, 1, batch)
+        if @length(errors) > 0 then @panic(errors[0])
+        const damage is paint.refresh(^s, ^layout, root, 1280.0, 720.0)
+        for d while d < @length(damage) do d += 4 {
+            host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        }
+        if @length(damage) > 0 then host.present()
+        return
+    }
+    protocol.sendBatch(0, number, batch)
+    untilShown(number)
+}
+
+function untilShown(number :: int) {
+    do {
+        const kind is wire.receive(0)
+        if kind < 0 then @panic("cut off")
+        if kind == protocol.REJECTED then {
+            wire.takeInt()
+            @panic(wire.takeText())
+        }
+        if kind == protocol.SHOWN then {
+            if wire.takeInt() == number then return
+        }
+        if kind == 0 then wire.sleep(-1, -1)
+    }
+}
+
+# Runs one case for `ms`, and prints how long each change took.
+function run(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, ^number :: int, name :: string, count :: int, ms :: int) {
+    number += 1
+    show(^s, ^layout, root, own, number, before(name, count))
+    var out is "end {name}"
+    clock.sleep(150000)
+    clock.mark("start {name}\n")
+    clock.sleep(50000)
+    const began is time.monotonic()
+    var step is 1
+    while step <= 3 or (time.monotonic() - began < ms * 1000000 and step <= 200000) {
+        const t is time.monotonic()
+        number += 1
+        show(^s, ^layout, root, own, number, change(name, step, count))
+        @push(out, " {(time.monotonic() - t) // 1000}")
+        step += 1
+    }
+    @push(out, "\n")
+    clock.mark(out)
+    clock.sleep(250000)
+}
+
+function main() {
+    const args is process.args()
+    const own is args[1] == "own"
+    const source is file.read(args[2]) as string else { @panic("cannot read the markup") }
+    const count is @int(args[3])
+    const ms is @int(args[4])
+    var s is Scene.new()
+    var layout is Layout.new()
+    var root is 0
+    if own then {
+        const doc is markup.load(^s, "root \{ system \{ {source} \} desktop \{ size (1280, 720) \} \}", 1280, 720)
+        if doc.error != "" then @panic(doc.error)
+        root is doc.root
+        if not host.displayOpen() or not host.windowOpen(1280, 720) or not host.canvasOpen(1280, 720) then @panic(host.displayError())
+        clock.sleep(200000)
+    } else {
+        if not wire.join() then @panic("Swen is not running")
+        wire.begin(0, protocol.HELLO)
+        wire.putInt(protocol.VERSION)
+        wire.putText("race")
+        wire.finish()
+        wire.begin(0, protocol.OPEN)
+        wire.putText(source)
+        wire.finish()
+    }
+    var number is 0
+    show(^s, ^layout, root, own, number, [])
+    clock.mark("ready\n")
+    clock.sleep(400000)
+    each name in @slice(args, 5, @length(args) - 5) {
+        run(^s, ^layout, root, own, ^number, name, count, ms)
+    }
+}
+
+main()
