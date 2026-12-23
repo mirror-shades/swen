@@ -8,6 +8,8 @@ const std = @import("std");
 const c = @cImport({
     @cInclude("cairo/cairo.h");
     @cInclude("SDL2/SDL.h");
+    // First, or the names in SDL's header hide what it declares.
+    @cInclude("wayland-client.h");
     @cInclude("SDL2/SDL_syswm.h");
 });
 
@@ -153,6 +155,14 @@ const memory = std.heap.c_allocator;
 pub fn canvasOpen(w: i64, h: i64) bool {
     canvasClose();
     if (w < 1 or h < 1 or w > 16384 or h > 16384) return false;
+    if (shm != null) {
+        const p = pageMake(@intCast(w), @intCast(h)) orelse return false;
+        canvas_w = @intCast(w);
+        canvas_h = @intCast(h);
+        pageTurn(p);
+        stale_all = true;
+        return true;
+    }
     const own = windowPixels(w, h);
     const s = (if (own) |p|
         c.cairo_image_surface_create_for_data(@ptrCast(p.pixels), c.CAIRO_FORMAT_ARGB32, @intCast(w), @intCast(h), p.pitch)
@@ -206,6 +216,13 @@ pub fn canvasKept() bool {
 }
 
 fn canvasClose() void {
+    if (page != null) {
+        for (&pages) |*p| pageDrop(p);
+        page = null;
+        cr = null;
+        surface = null;
+        return;
+    }
     if (picture) |p| c.SDL_FreeSurface(p);
     if (cr) |x| c.cairo_destroy(x);
     if (surface) |s| c.cairo_surface_destroy(s);
@@ -219,12 +236,225 @@ pub fn drawWithCairo(only: bool) void {
     cairo_only = only;
 }
 
+// ---- pages: the canvas on Wayland
+
+// SDL would send the whole window through the GPU for one changed word. Here the
+// canvas is memory that the display server reads as well, and it is told which part
+// changed. While it may still be reading, the next frame goes to another page.
+//
+// After every frame SDL marks all of the window as changed, and the server would take
+// in the whole picture again. It does so when the server says that a frame was shown,
+// so that is sent to a queue that nobody reads (`shm_unread`). A surface of our own
+// above the window avoids it too, but Hyprland takes twice as long for large changes.
+
+const Page = struct {
+    buffer: ?*c.struct_wl_buffer = null,
+    pixels: []align(4096) u8 = &.{},
+    surface: *c.cairo_surface_t = undefined,
+    cr: *c.cairo_t = undefined,
+    w: i32 = 0,
+    h: i32 = 0,
+    /// Handed over, and not given back yet.
+    busy: bool = false,
+    /// Where it is behind the page that is drawn on.
+    behind: [64]Area = undefined,
+    behind_count: usize = 0,
+    behind_all: bool = false,
+};
+var pages: [4]Page = .{ .{}, .{}, .{}, .{} };
+/// The page that is drawn on. It is never behind.
+var page: ?*Page = null;
+/// It was handed over since something was drawn.
+var handed = false;
+var shm: ?*c.struct_wl_shm = null;
+var shm_display: ?*c.struct_wl_display = null;
+/// Our objects have a queue of their own, so that SDL never sees their events.
+var shm_queue: ?*c.struct_wl_event_queue = null;
+var shm_registry: ?*c.struct_wl_registry = null;
+var shm_surface: ?*c.struct_wl_surface = null;
+/// Takes what the server says about SDL's surface. That is little, and SDL needs only
+/// the first of it, which comes the usual way.
+var shm_unread: ?*c.struct_wl_event_queue = null;
+
+fn globalCame(_: ?*anyopaque, registry: ?*c.struct_wl_registry, name: u32, kind: [*c]const u8, _: u32) callconv(.c) void {
+    if (shm != null or !std.mem.eql(u8, std.mem.span(kind), "wl_shm")) return;
+    shm = @ptrCast(c.wl_registry_bind(registry, name, &c.wl_shm_interface, 1));
+}
+fn globalWent(_: ?*anyopaque, _: ?*c.struct_wl_registry, _: u32) callconv(.c) void {}
+const registry_listener: c.struct_wl_registry_listener = .{ .global = globalCame, .global_remove = globalWent };
+
+fn pageBack(data: ?*anyopaque, _: ?*c.struct_wl_buffer) callconv(.c) void {
+    const p: *Page = @ptrCast(@alignCast(data));
+    p.busy = false;
+}
+const page_listener: c.struct_wl_buffer_listener = .{ .release = pageBack };
+
+/// False if the display cannot do it; SDL shows the canvas then.
+fn shmOpen() bool {
+    var info: c.SDL_SysWMinfo = undefined;
+    info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
+    if (c.SDL_GetWindowWMInfo(window, &info) == 0 or info.subsystem != c.SDL_SYSWM_WAYLAND) return false;
+    shm_display = info.info.wl.display;
+    shm_surface = info.info.wl.surface;
+    // Before version 4 a surface takes no damage in pixels.
+    if (shm_display == null or shm_surface == null or c.wl_surface_get_version(shm_surface) < 4) return false;
+    shm_queue = c.wl_display_create_queue(shm_display) orelse return false;
+    const ours = c.wl_proxy_create_wrapper(shm_display) orelse return false;
+    c.wl_proxy_set_queue(@ptrCast(ours), shm_queue);
+    shm_registry = c.wl_display_get_registry(@ptrCast(ours));
+    c.wl_proxy_wrapper_destroy(ours);
+    if (shm_registry != null) {
+        _ = c.wl_registry_add_listener(shm_registry, &registry_listener, null);
+        _ = c.wl_display_roundtrip_queue(shm_display, shm_queue);
+    }
+    if (shm != null) shm_unread = c.wl_display_create_queue(shm_display);
+    if (shm_unread == null) {
+        shmClose();
+        return false;
+    }
+    // What SDL asks of the surface from now on is answered there.
+    c.wl_proxy_set_queue(@ptrCast(shm_surface), shm_unread);
+    return true;
+}
+
+/// After the window is gone, which still has the queue.
+fn shmClose() void {
+    if (shm) |x| c.wl_shm_destroy(x);
+    if (shm_registry) |x| c.wl_registry_destroy(x);
+    if (shm_queue) |x| c.wl_event_queue_destroy(x);
+    if (shm_unread) |x| c.wl_event_queue_destroy(x);
+    shm_surface = null;
+    shm_unread = null;
+    shm = null;
+    shm_registry = null;
+    shm_queue = null;
+}
+
+/// A new page in the first free place, black and behind in everything.
+fn pageMake(w: i32, h: i32) ?*Page {
+    const p = for (&pages) |*p| {
+        if (p.buffer == null) break p;
+    } else return null;
+    const size = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    // A pool counts its bytes in 31 bits.
+    if (size > std.math.maxInt(i32)) return null;
+    const fd = std.c.memfd_create("swen", std.os.linux.MFD.CLOEXEC);
+    if (fd < 0) return null;
+    defer _ = std.c.close(fd);
+    if (std.c.ftruncate(fd, @intCast(size)) != 0) return null;
+    const at = std.c.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+    if (at == std.c.MAP_FAILED) return null;
+    const bytes = @as([*]align(4096) u8, @ptrCast(@alignCast(at)))[0..size];
+    const pool = c.wl_shm_create_pool(shm, fd, @intCast(size));
+    const buffer = if (pool != null) c.wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, c.WL_SHM_FORMAT_XRGB8888) else null;
+    if (pool != null) c.wl_shm_pool_destroy(pool);
+    const s = c.cairo_image_surface_create_for_data(bytes.ptr, c.CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    const x = c.cairo_create(s);
+    p.* = .{ .buffer = buffer, .pixels = bytes, .surface = s.?, .cr = x.?, .w = w, .h = h, .behind_all = true };
+    if (buffer == null or c.cairo_status(x) != c.CAIRO_STATUS_SUCCESS) {
+        pageDrop(p);
+        return null;
+    }
+    _ = c.wl_buffer_add_listener(buffer, &page_listener, p);
+    return p;
+}
+
+fn pageDrop(p: *Page) void {
+    if (p.pixels.len == 0) return;
+    c.cairo_destroy(p.cr);
+    c.cairo_surface_destroy(p.surface);
+    if (p.buffer) |b| c.wl_buffer_destroy(b);
+    _ = std.c.munmap(p.pixels.ptr, p.pixels.len);
+    p.* = .{};
+}
+
+/// Draws on this page from now on.
+fn pageTurn(p: *Page) void {
+    page = p;
+    p.behind_all = false;
+    p.behind_count = 0;
+    handed = false;
+    surface = p.surface;
+    cr = p.cr;
+    target = .of(p.surface);
+    cairo_turn = false;
+    cairo_clip = false;
+    cairo_matrix = false;
+}
+
+/// Sees to it that the display is not reading what is about to be drawn on. All of
+/// `painted` is about to be, so that much need not be brought up to date.
+fn pageFree() void {
+    const now = page orelse return;
+    if (!handed) return;
+    handed = false;
+    // What has arrived: SDL reads the connection for every queue.
+    _ = c.wl_display_dispatch_queue_pending(shm_display, shm_queue);
+    if (!now.busy) return;
+    const next = for (&pages) |*p| {
+        if (p.buffer != null and !p.busy) break p;
+        // With all of them out, a torn picture is better than waiting for a display
+        // that may show nothing of the window and give nothing back.
+    } else pageMake(canvas_w, canvas_h) orelse return;
+    if (next.behind_all) {
+        const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
+        pageCopy(next, now, all);
+    } else for (next.behind[0..next.behind_count]) |a| pageCopy(next, now, a);
+    pageTurn(next);
+}
+
+fn pageCopy(to: *Page, from: *Page, a: Area) void {
+    if (a.empty()) return;
+    const inside = a.meet(painted);
+    if (std.meta.eql(inside, a)) return;
+    const pitch = @as(usize, @intCast(to.w)) * 4;
+    const n: usize = @intCast((a.x1 - a.x0) * 4);
+    var at = @as(usize, @intCast(a.y0)) * pitch + @as(usize, @intCast(a.x0)) * 4;
+    var y = a.y0;
+    while (y < a.y1) : (y += 1) {
+        @memcpy(to.pixels[at..][0..n], from.pixels[at..][0..n]);
+        at += pitch;
+    }
+}
+
+fn pagePresent() void {
+    const now = page.?;
+    c.cairo_surface_flush(now.surface);
+    const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
+    if (stale_all) {
+        c.wl_surface_damage(shm_surface, 0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
+        for (&pages) |*p| p.behind_all = p != now;
+    } else {
+        if (stale_count == 0) return;
+        for (stale[0..stale_count]) |s| {
+            const a = all.meet(.{ .x0 = s.x, .y0 = s.y, .x1 = s.x + s.w, .y1 = s.y + s.h });
+            if (a.empty()) continue;
+            c.wl_surface_damage_buffer(shm_surface, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0);
+            for (&pages) |*p| {
+                if (p == now or p.buffer == null) continue;
+                if (p.behind_count == p.behind.len) p.behind_all = true;
+                if (p.behind_all) continue;
+                p.behind[p.behind_count] = a;
+                p.behind_count += 1;
+            }
+        }
+    }
+    c.wl_surface_attach(shm_surface, now.buffer, 0, 0);
+    c.wl_surface_commit(shm_surface);
+    _ = c.wl_display_flush(shm_display);
+    now.busy = true;
+    handed = true;
+    stale_all = false;
+    stale_count = 0;
+}
+
 /// Starts repainting one rectangle: restricts drawing to it, and clears it unless
 /// what comes first fills it anyway. `paintEnd` must follow.
 pub fn paintBegin(x0: f64, y0: f64, x1: f64, y1: f64, clear: bool) void {
     const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
     painted = around(x0, y0, x1, y1, all);
     uncleared = clear;
+    pageFree();
     narrowTo(painted);
 }
 
@@ -1043,6 +1273,7 @@ pub fn windowOpen(w: i64, h: i64) bool {
     c.SDL_StartTextInput();
     const driver = c.SDL_GetCurrentVideoDriver();
     on_wayland = driver != null and std.mem.eql(u8, std.mem.span(driver), "wayland");
+    if (on_wayland and shmOpen()) return true;
     return c.SDL_GetWindowSurface(window) != null;
 }
 
@@ -1064,6 +1295,7 @@ pub fn upload(x0: f64, y0: f64, x1: f64, y1: f64) void {
 /// Puts the marked parts on the screen, and only those: copying the whole window
 /// for one changed word costs far more than drawing the word.
 pub fn present() void {
+    if (page != null) return pagePresent();
     if (straight) {
         if (!canvasKept()) return; // about to be opened again
         if (surface) |s| c.cairo_surface_flush(s);
@@ -1112,7 +1344,6 @@ pub fn presentAll() void {
 }
 
 extern "c" fn XConnectionNumber(*anyopaque) c_int;
-extern "c" fn wl_display_get_fd(*anyopaque) c_int;
 
 /// The connection to wait on for the display's events, or -1 if SDL has none.
 pub fn displayConnection() i64 {
@@ -1120,7 +1351,7 @@ pub fn displayConnection() i64 {
     info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
     if (c.SDL_GetWindowWMInfo(window, &info) == 0) return -1;
     if (info.subsystem == c.SDL_SYSWM_X11) return XConnectionNumber(@ptrCast(info.info.x11.display orelse return -1));
-    if (info.subsystem == c.SDL_SYSWM_WAYLAND) return wl_display_get_fd(@ptrCast(info.info.wl.display orelse return -1));
+    if (info.subsystem == c.SDL_SYSWM_WAYLAND) return c.wl_display_get_fd(@ptrCast(info.info.wl.display orelse return -1));
     return -1;
 }
 
@@ -1289,5 +1520,6 @@ pub fn close() void {
     canvasClose();
     if (window) |w| c.SDL_DestroyWindow(w);
     window = null;
+    shmClose();
     c.SDL_Quit();
 }

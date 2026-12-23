@@ -162,6 +162,10 @@ what is left does not depend on the number of boxes (step 6).
       thousand instructions: with 50,000 boxes scrolling went from 126,407 to 67,928 (-46%) and
       every color from 59,408 to 50,279 (-15%). With 500, replacing rows takes 21% less and
       the rest 1 to 6%. Loading 5,000 boxes takes 15% less.
+- [ ] **Return a struct for less.** Measured alone with `7cb4fc3c`, a call that returns one
+      with three fields takes some 350 instructions, `@push` of a number 69. A plain `each`
+      over structs takes 6 for an element, as an index does, and a slice of text nothing that
+      can be measured: neither needs working around any more.
 - [ ] **Blocks that allocate nothing should cost nothing.** After all trials, opening and
       closing blocks is still 21% of replacing rows and 12% of changing a word.
 - [ ] **Lend text to Zig from the pool** instead of building a string for each word drawn.
@@ -171,10 +175,10 @@ what is left does not depend on the number of boxes (step 6).
 - [x] **Measure it on the real desktop.** [Done](./performance.md#on-the-real-desktop-2026-12-23):
       SDL sends the whole window through the GPU for every change. That costs 1.5 ms of CPU and
       5 of GPU for one word, half of a large change, and 37 MB.
-- [ ] **Shared memory on Wayland**, telling Hyprland which part changed, as Qt does. Through
-      XWayland, which works that way, large changes take 3.9 ms in place of 5.3, and Swen with
-      an app 14 MB in place of 51. Hyprland took 5 ms for it in an earlier trial, but not for Qt, so
-      find out first what Qt does differently.
+- [x] **Shared memory on Wayland**, telling Hyprland which part changed.
+      [Done](./protocol.md): one word takes 1.0 ms in place of 1.5, as in Qt, large changes a
+      third less, and Swen with an app 13 MB in place of 52. An earlier trial was slow because
+      SDL marks the whole window as changed after every frame.
 - [ ] **Device scale.** On a screen with scale 2 Swen is stretched. Drawn sharp it has four
       times the pixels.
 - [ ] **Make the way from an app shorter.** One word takes Swen 28 us by itself and 58 from an

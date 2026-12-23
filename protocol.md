@@ -55,11 +55,29 @@ one run each:
 | SDL, with the GPU | 1.4 ms | 1.0 ms | 2.4 ms |
 | Shared memory | 0.7 ms | 5.0 ms | 5.7 ms |
 
-Shared memory halved Swen's share and cost the whole system more, so SDL stays. Swen
-also took 37 MB instead of 66 MB with it. Why Hyprland pays so much is not known; it
-may copy the whole buffer each time. Qt draws the same way and
-[costs it under 1 ms](./performance.md#on-the-real-desktop-2026-12-23), so it can be avoided. It matters for rofi, which draws the same way: a
-comparison has to count the compositor too.
+The trial stopped there, as shared memory cost the whole system more. **The reason was SDL,
+found on 2026-12-23:** when the server says that a frame was shown, SDL marks its whole surface
+as changed. The next frame carries that mark, and Hyprland takes in the whole picture again
+for one word.
+
+So on Wayland the canvas is now memory shared with the server (`host.zig`, *pages*):
+
+- Swen draws straight into it and names the parts that changed. SDL makes the window and
+  brings the input, but no longer draws.
+- The server gives a page back when it has read it. Hyprland does so within a frame, and one
+  page is enough then. If it is late, the next frame goes to another page, which first gets
+  what it missed. There are at most four; when all are out, Swen draws on the last one,
+  since a server that shows nothing of the window may never give one back.
+- What the server says about SDL's surface goes to a queue that nobody reads, so SDL never
+  hears of shown frames after the first. SDL also no longer hears which screen the window
+  is on; device scale will need that.
+- A surface of our own above SDL's works too, but Hyprland took twice as long for large
+  changes. It may blur what is behind such surfaces; that is a guess.
+
+A server without `wl_shm`, or with surfaces older than version 4, still gets SDL's way.
+[What it gives](./performance.md#on-the-real-desktop-2026-12-23): one word costs 1.0 ms in place
+of 1.5, large changes 3.1 to 3.6 in place of 4.8 to 5.3, and Swen takes 13 MB with an app in
+place of 52.
 
 ## Messages
 

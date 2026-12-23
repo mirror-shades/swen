@@ -64,26 +64,29 @@ more. CPU ms per change: the program (Swen and the app together), then the displ
 (Hyprland and Xwayland). Two runs each, which differed by up to 10%, most often less. What
 Hyprland uses anyway is taken off.
 
-| Change | Swen, Wayland | Swen, XWayland | Qt Widgets, Wayland | Qt Widgets, XWayland |
+| Change | Swen, Wayland | the same through SDL | Swen, XWayland | Qt Widgets, Wayland |
 | --- | --- | --- | --- | --- |
-| One word, 60 a second | 0.7 + 0.8 | 0.3 + 1.0 | **0.3 + 0.8** | 0.2 + 1.0 |
-| Scrolled | 4.2 + 0.9 | **2.0 + 1.9** | 11.9 + 2.2 | 12.4 + 2.5 |
-| Every color | 4.7 + 0.9 | **2.0 + 1.9** | 9.0 + 2.6 | 8.2 + 2.4 |
-| GPU ms, one word | 5.3 | 0.1 | under 0.6 | under 0.5 |
-| Memory, MB, with the app | 51 | **14** | 25 to 32 | 25 |
+| One word, 60 a second | 0.3 + 0.8 | 0.7 + 0.8 | 0.3 + 1.0 | 0.3 + 0.7 |
+| Scrolled | **1.7 + 1.4** | 4.3 + 0.9 | 1.9 + 1.8 | 11.7 + 2.2 |
+| Every color | **2.0 + 1.6** | 4.1 + 0.8 | 2.1 + 1.9 | 8.9 + 2.4 |
+| GPU ms, one word | 0.2 | 5.5 | 0.2 | under 0.1 |
+| GPU ms, scrolled | 4.7 | 6.8 | 6.1 | **2.8** |
+| Memory, MB, with the app | **13** | 52 | **13** | 32 |
 
 Qt on Wayland is shown with as many pixels as Swen (`QT_SCALE_FACTOR=0.5`). By itself it draws
-for the screen's scale, which is four times as many, and takes 20 + 6 to 7 for large changes.
-**Swen has no device scale yet**, so its window is stretched and less sharp.
+for the screen's scale, which is four times as many, and took 20 + 6 to 7 for large changes.
+**Swen has no device scale yet**, so its window is stretched and less sharp. Through XWayland
+Qt took 0.2 + 1.0, 12.4 + 2.5 and 8.2 + 2.4.
 
-- **For one small change Qt is ahead on Wayland,** 1.1 ms against 1.5. SDL sends the whole
-  window through the GPU there, whatever changed. That also doubles Swen's own share of large
-  changes, and takes 37 MB.
-- **Through XWayland, where SDL uses shared memory, that is gone.** Qt does the same on
-  Wayland itself, and Hyprland takes no more for it. So the 5 ms that Hyprland took for
-  shared memory in an [earlier trial](./protocol.md) came from how the trial did it.
+- **For one small change Swen and Qt are level** on Wayland, at 1.0 ms: the runs overlap.
+  Hyprland's part is most of it.
+- **SDL's way is no longer used on Wayland.** It sends the whole window through the GPU,
+  whatever changed. [How it is done now](./protocol.md).
+- Large changes take Hyprland more GPU time for Swen than for Qt. Why is not known; Qt also
+  made more of them in a second (80 and 105 against 55), and a busier GPU runs at a higher clock.
 
-The launcher with 3,000 names, medians of 7 starts, without key presses:
+The launcher with 3,000 names, medians of 7 starts, without key presses. Swen on Wayland
+still drew through SDL here:
 
 | | In Swen, Wayland | In Swen, XWayland | rofi |
 | --- | --- | --- | --- |
