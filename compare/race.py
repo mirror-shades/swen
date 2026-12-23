@@ -190,7 +190,7 @@ def main():
     if "--no-build" not in sys.argv:
         build()
     r, w = os.pipe()
-    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp", "-noreset"],
+    server = subprocess.Popen(["taskset", "-c", "0", "Xvfb", f":{100 + os.getpid() % 20000}", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 16).decode().strip()

@@ -950,7 +950,9 @@ def names(w):
 TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, resizing, opening, hostile, crowd, greed, fair, cost, stopping]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],
+    # A display of its own: looking for a free one, Xvfb takes that of a desktop that
+    # runs under Hyprland, and removes its socket at the end.
+    server = subprocess.Popen(["Xvfb", f":{100 + os.getpid() % 20000}", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     DISPLAY = ":" + os.read(r, 16).decode().strip()

@@ -56,6 +56,44 @@ order of the three stayed the same for changing one word.
   every change: one word among 100 boxes cost 3.4 + 2.2 ms, against 0.7 + 0.3 for Qt
   in the same run.
 
+## On the real desktop, 2026-12-23
+
+Under Hyprland 0.57 on a 3840x2160 screen at scale 2. Each program had one window of 1280x720
+with 500 boxes on an empty workspace, where the pictures of both come at up to 60 a second or
+more. CPU ms per change: the program (Swen and the app together), then the display side
+(Hyprland and Xwayland). Two runs each, which differed by up to 10%, most often less. What
+Hyprland uses anyway is taken off.
+
+| Change | Swen, Wayland | Swen, XWayland | Qt Widgets, Wayland | Qt Widgets, XWayland |
+| --- | --- | --- | --- | --- |
+| One word, 60 a second | 0.7 + 0.8 | 0.3 + 1.0 | **0.3 + 0.8** | 0.2 + 1.0 |
+| Scrolled | 4.2 + 0.9 | **2.0 + 1.9** | 11.9 + 2.2 | 12.4 + 2.5 |
+| Every color | 4.7 + 0.9 | **2.0 + 1.9** | 9.0 + 2.6 | 8.2 + 2.4 |
+| GPU ms, one word | 5.3 | 0.1 | under 0.6 | under 0.5 |
+| Memory, MB, with the app | 51 | **14** | 25 to 32 | 25 |
+
+Qt on Wayland is shown with as many pixels as Swen (`QT_SCALE_FACTOR=0.5`). By itself it draws
+for the screen's scale, which is four times as many, and takes 20 + 6 to 7 for large changes.
+**Swen has no device scale yet**, so its window is stretched and less sharp.
+
+- **For one small change Qt is ahead on Wayland,** 1.1 ms against 1.5. SDL sends the whole
+  window through the GPU there, whatever changed. That also doubles Swen's own share of large
+  changes, and takes 37 MB.
+- **Through XWayland, where SDL uses shared memory, that is gone.** Qt does the same on
+  Wayland itself, and Hyprland takes no more for it. So the 5 ms that Hyprland took for
+  shared memory in an [earlier trial](./protocol.md) came from how the trial did it.
+
+The launcher with 3,000 names, medians of 7 starts, without key presses:
+
+| | In Swen, Wayland | In Swen, XWayland | rofi |
+| --- | --- | --- | --- |
+| Until it is shown | 21 ms | 20 ms | 113 ms |
+| CPU, the program's and the display's | 12 + 1 ms | 8 + 2 ms | 149 + 133 ms |
+
+It is not the same work: rofi draws four times the pixels for this screen, and opens a surface
+of its own that Hyprland animates, while Swen's window is already open. rofi's time is until
+Hyprland reports the surface, and Swen's until its last frame is handed over.
+
 ## After drawing without Cairo, 2026-12-23
 
 CPU ms per change with 500 boxes, the X server's included, after steps 1 and 2 of
@@ -366,5 +404,5 @@ What to keep in mind:
   the X server, which is not counted.
 - **The start is not quite the same work.** rofi was started by the test itself, and Swen
   starts its launcher when it sees the shortcut.
-- **This is X11, not Wayland.** Rofi under Hyprland, and rofi shown by Swen, are still to
-  come (protocol.md).
+- **This is X11.** [Above](#on-the-real-desktop-2026-12-23) is the start under Hyprland. Rofi
+  shown by Swen is still to come (protocol.md).

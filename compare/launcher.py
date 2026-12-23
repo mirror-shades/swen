@@ -122,7 +122,7 @@ def main():
     with open(tmp.name + "/desk.swen", "w") as f:
         f.write("root { system { } desktop { size ($screen_width, $screen_height) background (0, 0, 0, 255) } }")
     r, w = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", f"{W}x{H}x24", "-nolisten", "tcp", "-noreset"],
+    server = subprocess.Popen(["Xvfb", f":{100 + os.getpid() % 20000}", "-displayfd", str(w), "-screen", "0", f"{W}x{H}x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 16).decode().strip()

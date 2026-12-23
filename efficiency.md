@@ -157,22 +157,26 @@ what is left does not depend on the number of boxes (step 6).
 
 ### 5. In Doxa
 
-- [ ] **Store numbers into arrays directly.** The index is checked in place, and then a call
-      into the runtime checks it again: about 60 instructions for a write. Fixed arrays do it
-      in one. *Trial in a copy of the compiler,* some 45 lines, `@push` included: scrolling
-      50,000 boxes takes 43% less, their colors 18%, loading 15%. Swen's tests pass; Doxa's
-      own were not run.
+- [x] **Store numbers into arrays directly.** In Doxa since `7cb4fc3c`; `@push` still goes
+      through the runtime. The same Swen, after step 3, built with Doxa before and after it, in
+      thousand instructions: with 50,000 boxes scrolling went from 126,407 to 67,928 (-46%) and
+      every color from 59,408 to 50,279 (-15%). With 500, replacing rows takes 21% less and
+      the rest 1 to 6%. Loading 5,000 boxes takes 15% less.
 - [ ] **Blocks that allocate nothing should cost nothing.** After all trials, opening and
       closing blocks is still 21% of replacing rows and 12% of changing a word.
 - [ ] **Lend text to Zig from the pool** instead of building a string for each word drawn.
 
 ### 6. The way to the screen
 
-- [ ] **Measure it on the real desktop first.** Under Hyprland, SDL draws with the GPU, and a
-      small change every 60th of a second took 1.4 ms in Swen and 1.0 in Hyprland
-      ([protocol.md](./protocol.md)). Off screen it takes 0.2. So for small changes this may be
-      larger than all of the above. To try: memory that the GPU can read as it is, so nobody
-      copies, and telling Hyprland which part changed.
+- [x] **Measure it on the real desktop.** [Done](./performance.md#on-the-real-desktop-2026-12-23):
+      SDL sends the whole window through the GPU for every change. That costs 1.5 ms of CPU and
+      5 of GPU for one word, half of a large change, and 37 MB.
+- [ ] **Shared memory on Wayland**, telling Hyprland which part changed, as Qt does. Through
+      XWayland, which works that way, large changes take 3.9 ms in place of 5.3, and Swen with
+      an app 14 MB in place of 51. Hyprland took 5 ms for it in an earlier trial, but not for Qt, so
+      find out first what Qt does differently.
+- [ ] **Device scale.** On a screen with scale 2 Swen is stretched. Drawn sharp it has four
+      times the pixels.
 - [ ] **Make the way from an app shorter.** One word takes Swen 28 us by itself and 58 from an
       app, both processes counted, against 35 in Qt Widgets. The 30 between are messages and
       two processes waking each other. *Not tried.*

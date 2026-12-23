@@ -57,7 +57,8 @@ one run each:
 
 Shared memory halved Swen's share and cost the whole system more, so SDL stays. Swen
 also took 37 MB instead of 66 MB with it. Why Hyprland pays so much is not known; it
-may copy the whole buffer each time. It matters for rofi, which draws the same way: a
+may copy the whole buffer each time. Qt draws the same way and
+[costs it under 1 ms](./performance.md#on-the-real-desktop-2026-12-23), so it can be avoided. It matters for rofi, which draws the same way: a
 comparison has to count the compositor too.
 
 ## Messages
