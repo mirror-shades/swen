@@ -40,7 +40,21 @@ repaint, and vary by about 10% between runs.
 - [x] Skip a layer or clip whose contents are outside the damage.
 - [x] Keep the benchmark in the repository, so later steps have something to beat.
 
-## Next: strips on the CPU
+## Next: spend less around the drawing
+
+The comparison in [performance.md](./performance.md) shows that small changes are
+slow, and that drawing is not why. These two come before strips.
+
+- [ ] **Send only the changed part to the window.** The whole window is copied today,
+      about 5 ms for one word.
+- [ ] **Lay out only what changed.** The talk's rule, not to schedule what does not
+      show, one step earlier: a group that keeps its bounds between frames can be
+      skipped when it is unchanged or out of sight. Long flat lists need splitting
+      into chunks for this to help them.
+
+## Then: strips on the CPU
+
+This helps scenes full of rounded corners and clips. It hardly changes small updates.
 
 ```
 path ──flatten──> lines ──> tiles ──sort──> strips + solid spans ──> pixels

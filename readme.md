@@ -19,6 +19,7 @@ files of Cairo and SDL2.
 doxa run build.doxa              # builds bin/swen
 doxa run build.doxa -- test      # builds and runs the tests
 doxa run build.doxa -- bench     # builds and runs the benchmark
+doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minutes
 ```
 
 The first build also compiles the Zig parts and can take a minute or two. After

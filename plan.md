@@ -24,6 +24,13 @@
 - Presses are found and printed, not delivered to anyone.
 - No device scale.
 
+## Next: speed
+
+[performance.md](./performance.md) has the targets and how Swen compares today.
+
+- [ ] Show only the damaged part of the window, not all of it.
+- [ ] Lay out only what changed.
+
 ## Next: apps
 
 - [ ] A socket protocol: patches in, events out. A batch is parsed and applied inside
