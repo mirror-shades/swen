@@ -8,7 +8,7 @@ module markup from "./markup.doxa"
 module patch from "./patch.doxa"
 module protocol from "./protocol.doxa"
 module wire from "./wire.zig"
-import Scene, NONE from "./scene.doxa"
+import Scene, NONE, APP_NODES, APP_TEXT from "./scene.doxa"
 
 # Reported for each batch at most; the rest are only counted.
 const MAX_REPORTS is 8
@@ -70,6 +70,8 @@ function handle(^scene :: Scene, root :: int, peer :: int, kind :: int) returns 
         wire.putInt(protocol.VERSION)
         wire.putInt(@int(scene.w[desktop]))
         wire.putInt(@int(scene.h[desktop]))
+        wire.putInt(APP_NODES)
+        wire.putInt(APP_TEXT)
         wire.finish()
         return true
     }

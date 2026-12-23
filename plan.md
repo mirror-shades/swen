@@ -13,8 +13,8 @@
 **Known gaps**
 
 - When the text pool fills up, all live text is copied at once: with 4 MB of it,
-  one change in several hundred thousand took 140 ms. A text limit per app would
-  bound this.
+  one change in several hundred thousand took 140 ms. An app may have 4 MB and all
+  apps 64 MB, so this can still happen.
 - Text is one line in one font, through Cairo's simple text interface: no shaping,
   wrapping or font choice.
 - Cairo draws on the CPU. [rendering.md](./rendering.md) is the plan for replacing
@@ -38,7 +38,7 @@
 - [x] A socket protocol: patches in. A batch is parsed and applied inside one event's
       block, and gone after it.
 - [x] Remove an app's nodes when it disconnects.
-- [ ] Limits per app on nodes and text. Until then an app can fill Swen's memory.
+- [x] Limits on nodes and text, for each app and for all together.
 - [ ] Event subscriptions, pointer movement, keyboard and focus (contract.md,
       sections 4 and 5).
 - [x] A demo app that links no graphics library.

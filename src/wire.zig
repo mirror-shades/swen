@@ -7,11 +7,13 @@
 
 const std = @import("std");
 
-const PEERS = 32;
+const PEERS = 256;
 const HEADER = 8;
 const LARGEST = 1024 * 1024;
 /// What an app may leave unread before it is cut off.
-const UNREAD = 64 * 1024;
+const UNREAD = LARGEST;
+/// What a buffer keeps in memory once it is empty.
+const KEPT = 64 * 1024;
 const GONE = -1;
 
 const Peer = struct {
@@ -25,6 +27,9 @@ const Peer = struct {
     current: usize = 0,
     readable: bool = false,
     broken: bool = false,
+    /// How far the buffers have been written since they were last trimmed.
+    in_peak: usize = 0,
+    out_peak: usize = 0,
     out: []u8 = &.{},
     waiting: usize = 0,
     /// The last batch applied and not yet reported as shown.
@@ -35,6 +40,7 @@ var peers = [_]Peer{.{}} ** PEERS;
 var listener: c_int = -1;
 var knocking = false;
 /// Owners are never used twice, so nothing left of one app can pass to another.
+/// The first is GUEST in scene.doxa.
 var next_owner: i64 = 1000000;
 var serving = false;
 var path_buffer: [108]u8 = [_]u8{0} ** 108;
@@ -62,6 +68,7 @@ extern "c" fn poll([*]Wait, c_ulong, c_int) c_int;
 extern "c" fn unlink([*:0]const u8) c_int;
 extern "c" fn chmod([*:0]const u8, c_uint) c_int;
 extern "c" fn close(c_int) c_int;
+extern "c" fn madvise(*anyopaque, usize, c_int) c_int;
 extern "c" fn getuid() c_uint;
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 extern "c" fn __errno_location() *c_int;
@@ -187,8 +194,11 @@ fn freePlace() ?*Peer {
     return null;
 }
 
+/// One more than the last peer there is.
 pub fn places() i64 {
-    return PEERS;
+    var n: usize = PEERS;
+    while (n > 0 and peers[n - 1].fd < 0) n -= 1;
+    return @intCast(n);
 }
 
 /// The scene owner number of a peer's nodes.
@@ -238,6 +248,7 @@ pub fn receive(i: i64) i64 {
     if (p.start == p.have) {
         p.start = 0;
         p.have = 0;
+        trim(p.in, &p.in_peak);
     }
     if (!ready(p) and p.readable) fill(p);
     if (p.broken) return GONE;
@@ -251,6 +262,12 @@ pub fn receive(i: i64) i64 {
     return if (kind == 0) GONE else kind;
 }
 
+/// Gives back what one large message made an empty buffer take.
+fn trim(buffer: []u8, peak: *usize) void {
+    if (peak.* > KEPT) _ = madvise(buffer.ptr + KEPT, buffer.len - KEPT, 4);
+    peak.* = 0;
+}
+
 fn fill(p: *Peer) void {
     p.readable = false;
     if (p.start > 0) {
@@ -261,6 +278,7 @@ fn fill(p: *Peer) void {
     const n = recv(p.fd, p.in.ptr + p.have, p.in.len - p.have, NOSIGNAL | 0x40);
     if (n > 0) {
         p.have += @intCast(n);
+        p.in_peak = @max(p.in_peak, p.have);
     } else if (n == 0) {
         p.broken = true;
     } else {
@@ -336,6 +354,7 @@ fn put(bytes: []const u8) void {
     }
     @memcpy(p.out[p.waiting..][0..bytes.len], bytes);
     p.waiting += bytes.len;
+    p.out_peak = @max(p.out_peak, p.waiting);
 }
 
 pub fn putInt(v: i64) void {
@@ -382,6 +401,7 @@ fn flush(p: *Peer, patient: bool) void {
     }
     std.mem.copyForwards(u8, p.out, p.out[sent..p.waiting]);
     p.waiting -= sent;
+    if (p.waiting == 0) trim(p.out, &p.out_peak);
 }
 
 // ---- batches on their way to the screen

@@ -16,7 +16,7 @@ public const BATCH is 3   # number, count, ops
 public const CLOSE is 4
 
 # From Swen.
-public const WELCOME is 101   # version, screen width, height
+public const WELCOME is 101   # version, screen width, height, nodes and bytes of text allowed
 public const REJECTED is 102  # number, why
 public const SHOWN is 103     # number
 

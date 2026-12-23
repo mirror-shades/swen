@@ -22,6 +22,14 @@ public const NONE is -1
 # Owner of the desktop's own nodes. Apps are numbered from 1.
 public const DESKTOP is 0
 
+# Owners from here on are connected apps, and are held to the limits below. A file
+# is the user's own.
+public const GUEST is 1000000
+public const APP_NODES is 20000
+public const APP_TEXT is 4194304
+const ALL_NODES is 200000
+const ALL_TEXT is 67108864
+
 const GENERATION is 1048576
 
 # Coordinates, sizes and matrix entries beyond this are refused at the door, so
@@ -123,6 +131,18 @@ public struct Scene {
     id_hash :: int[],
     ids :: int,
 
+    # What each connected app has: its nodes, and the bytes of their text and ids.
+    # An entry without nodes is free. `last_account` is where to look first.
+    account_owner :: int[],
+    account_nodes :: int[],
+    account_text :: int[],
+    last_account :: int,
+    guest_nodes :: int,
+    guest_text :: int,
+    # Being replaced, and so not counted against its owner.
+    spared_nodes :: int,
+    spared_text :: int,
+
     free_head :: int,
     live :: int,
     public dirty :: tetra,
@@ -144,6 +164,9 @@ public struct Scene {
             changed is [], bereft is [], unmeasured is [],
             text is pool,
             buckets is [], id_next is [], id_hash is [], ids is 0,
+            account_owner is [], account_nodes is [], account_text is [],
+            last_account is 0, guest_nodes is 0, guest_text is 0,
+            spared_nodes is 0, spared_text is 0,
             free_head is -1, live is 0, dirty is false,
         }
     }
@@ -256,6 +279,7 @@ public struct Scene {
         this.follows[s] is 0
         this.stacked[s] is false
         this.live += 1
+        this.charge(owner, 1, 0)
         this.move(s)
         return s
     }
@@ -378,7 +402,8 @@ public struct Scene {
             c is following
         }
         this.setId(s, "")
-        this.text.set(s * 2, "")
+        this.writeText(s, s * 2, "")
+        this.charge(this.owner[s], -1, 0)
         this.kind[s] is Kind.Free
         this.generation[s] += 1
         this.next[s] is this.free_head
@@ -522,6 +547,87 @@ public struct Scene {
         @push(this.altered, c)
     }
 
+    # ---- what connected apps have
+
+    # Why an app may not have this much more, or "". Whoever adds to the scene for
+    # an app asks first; the scene itself only counts.
+    public method refusal(owner :: int, nodes :: int, bytes :: int) returns string {
+        if owner < GUEST then return ""
+        const a is this.accountOf(owner)
+        const has_nodes is if a == NONE then 0 else this.account_nodes[a]
+        const has_text is if a == NONE then 0 else this.account_text[a]
+        if nodes > 0 then {
+            if has_nodes - this.spared_nodes + nodes > APP_NODES then return "too many nodes: an app may have {APP_NODES}"
+            if this.guest_nodes - this.spared_nodes + nodes > ALL_NODES then return "the apps together have too many nodes"
+        }
+        if bytes > 0 then {
+            if has_text - this.spared_text + bytes > APP_TEXT then return "too much text: an app may have {APP_TEXT} bytes"
+            if this.guest_text - this.spared_text + bytes > ALL_TEXT then return "the apps together have too much text"
+        }
+        return ""
+    }
+
+    public method nodesOf(owner :: int) returns int {
+        const a is this.accountOf(owner)
+        return if a == NONE then 0 else this.account_nodes[a]
+    }
+
+    public method textOf(owner :: int) returns int {
+        const a is this.accountOf(owner)
+        return if a == NONE then 0 else this.account_text[a]
+    }
+
+    # Leaves this much out of the limits, while what replaces it is added.
+    public method spare(nodes :: int, bytes :: int) {
+        this.spared_nodes is nodes
+        this.spared_text is bytes
+    }
+
+    method accountOf(owner :: int) returns int {
+        const count is @length(this.account_owner)
+        const last is this.last_account
+        if last < count then {
+            if this.account_owner[last] == owner and this.account_nodes[last] > 0 then return last
+        }
+        for a while a < count do a += 1 {
+            if this.account_owner[a] == owner and this.account_nodes[a] > 0 then {
+                this.last_account is a
+                return a
+            }
+        }
+        return NONE
+    }
+
+    # A node is counted before its text, and its text is gone before it is.
+    method charge(owner :: int, nodes :: int, bytes :: int) {
+        if owner < GUEST then return
+        var a is this.accountOf(owner)
+        if a == NONE then {
+            a is 0
+            while a < @length(this.account_owner) {
+                if this.account_nodes[a] == 0 then break
+                a += 1
+            }
+            if a == @length(this.account_owner) then {
+                @push(this.account_owner, 0)
+                @push(this.account_nodes, 0)
+                @push(this.account_text, 0)
+            }
+            this.account_owner[a] is owner
+            this.account_text[a] is 0
+            this.last_account is a
+        }
+        this.account_nodes[a] += nodes
+        this.account_text[a] += bytes
+        this.guest_nodes += nodes
+        this.guest_text += bytes
+    }
+
+    method writeText(s :: int, run :: int, text :: string) {
+        this.charge(this.owner[s], 0, @length(text) - this.text.size(run))
+        this.text.set(run, text)
+    }
+
     # ---- text and ids
 
     public method body(s :: int) returns string {
@@ -534,7 +640,7 @@ public struct Scene {
 
     public method setId(s :: int, id :: string) {
         if this.text.size(s * 2 + 1) > 0 then this.unlinkId(s)
-        this.text.set(s * 2 + 1, id)
+        this.writeText(s, s * 2 + 1, id)
         if id == "" then return
         this.id_hash[s] is hashId(this.owner[s], id)
         this.ids += 1
@@ -612,7 +718,7 @@ public struct Scene {
 
     public method setBody(s :: int, text :: string) {
         if this.text.equals(s * 2, text) then return
-        this.text.set(s * 2, text)
+        this.writeText(s, s * 2, text)
         this.unmeasured[s] is true
         this.reshape(s)
     }

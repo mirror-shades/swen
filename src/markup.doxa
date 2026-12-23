@@ -51,7 +51,8 @@ public function loadNodes(^scene :: Scene, owner :: int, parent :: int, index ::
     if bad != "" then return bad
     var parser is Parser.new(tokens, 0, 0)
 
-    const holder is scene.create(.Container, owner)
+    # The desktop's, so that it does not count as one of the owner's nodes.
+    const holder is scene.create(.Container, DESKTOP)
     while parser.error == "" and not parser.atEnd() {
         parser.node(^scene, holder, owner, 0)
     }
@@ -240,6 +241,15 @@ struct Parser {
         }
     }
 
+    # Fails if the node's owner may not have `text` in place of `old`.
+    method allow(^scene :: Scene, s :: int, start :: int, text :: string, old :: string) {
+        const full is scene.refusal(scene.owner[s], 0, @length(text) - @length(old))
+        if full != "" and this.error == "" then {
+            this.pos is start
+            this.fail(full)
+        }
+    }
+
     # For a value that could not follow the screen when it is resized.
     method constant(start :: int, name :: string) {
         each what in this.sources {
@@ -310,6 +320,11 @@ struct Parser {
     # The desktop or an app: a filled rectangle that clips what is inside it.
     method surface(^scene :: Scene, root :: int, owner :: int) returns int {
         const start is this.pos
+        const full is scene.refusal(owner, 1, 0)
+        if full != "" then {
+            this.fail(full)
+            return NONE
+        }
         const s is scene.create(.Rect, owner)
         scene.insert(root, s, -1)
         this.members(^scene, s, owner, 0)
@@ -346,6 +361,12 @@ struct Parser {
         if depth >= MAX_DEPTH then {
             this.pos is start
             this.fail("nodes are nested too deeply")
+            return
+        }
+        const full is scene.refusal(owner, 1, 0)
+        if full != "" then {
+            this.pos is start
+            this.fail(full)
             return
         }
         const s is scene.create(kind, owner)
@@ -395,6 +416,7 @@ struct Parser {
                 this.pos is start
                 this.fail("id '{text}' is already used")
             }
+            this.allow(^scene, s, start, text, scene.id(s))
             if this.error == "" then scene.setId(s, text)
         } else if name == "position" then {
             const v is this.numbers(2)
@@ -454,6 +476,7 @@ struct Parser {
             const text is this.tokens[this.pos].text
             if this.tokens[this.pos].kind == .Str then this.step()
             else this.fail("expected a quoted string")
+            this.allow(^scene, s, start, text, scene.body(s))
             if this.error == "" then scene.setBody(s, text)
         } else if name == "color" and kind == .Text then {
             const v is this.color()

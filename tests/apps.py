@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SWEN, DEMO = ROOT + "/bin/swen", ROOT + "/bin/swen-demo"
 HELLO, OPEN, BATCH, CLOSE = 1, 2, 3, 4
 WELCOME, REJECTED, SHOWN = 101, 102, 103
+NODES, TEXT = 20000, 4 * 1024 * 1024
 DESK = "root { system { %s } desktop { size ($screen_width, $screen_height) background (44, 58, 72, 255) } }"
 LOOK = 'id a size (200, 100) %s background (%d, 90, 60, 255) nodes [ text { id t position (10, 10) body "%s" } rect { id r position (150, 50) size (100, 100) } ]'
 
@@ -27,7 +28,7 @@ class App:
         self.s.settimeout(5)
         if hello:
             self.send(HELLO, struct.pack("<i", 1) + text("test"))
-            assert self.read() == (WELCOME, struct.pack("<iii", 1, 800, 600))
+            assert self.read() == (WELCOME, struct.pack("<iiiii", 1, 800, 600, NODES, TEXT))
 
     def send(self, kind, body=b""):
         self.s.sendall(struct.pack("<II", len(body), kind) + body)
@@ -299,7 +300,7 @@ def hostile(w):
 
 def crowd(w):
     # More than there are places for; the rest are turned away.
-    many = [App(hello=False) for _ in range(40)]
+    many = [App(hello=False) for _ in range(300)]
     time.sleep(0.3)
     turned = 0
     for a in many:
@@ -310,7 +311,7 @@ def crowd(w):
             pass
         except ConnectionResetError:
             turned += 1
-    assert turned == 8, turned
+    assert turned == 300 - 256, turned
     for a in many:
         a.s.close()
     time.sleep(0.2)
@@ -329,6 +330,37 @@ def crowd(w):
     assert after < before + 300, "memory grew"
     assert len(os.listdir(f"/proc/{w.p.pid}/fd")) <= files, "files left open"
     expect("a crowd leaves nothing", [])
+
+
+def greed(w):
+    """An app that takes all it can is stopped at its limits, and nobody notices."""
+    good = App().open()
+    many = "rect { size (5, 5) position (20, 60) background (0, 200, 0, 255) } " * 1000
+    left = [memory(w.p.pid)]
+    for turn in range(6):
+        greedy = App().open(90)
+        why = []
+        for i in range(25):
+            greedy.batch(i, insert("a", 0, many))
+            why += greedy.result(i)
+        assert len(why) == 6 and all("too many nodes" in x for x in why), why
+        for i in range(25, 31):
+            greedy.batch(i, set_text("t", "x" * 1000000))
+            assert greedy.result(i) == [], "one text in place of another is no more"
+        good.batch(turn * 2, set_text("t", "fine"))
+        assert good.result(turn * 2) == []
+        full = memory(w.p.pid)
+        greedy.s.close()
+        time.sleep(0.2)
+        good.batch(turn * 2 + 1, set_text("t", "still fine"))
+        assert good.result(turn * 2 + 1) == []
+        left.append(memory(w.p.pid))
+    print(f"  six apps in turn at their limits: up to {full} KB, left with {left} KB")
+    # The first leaves some room in use for good; the others must add nothing.
+    assert left[-1] < left[1] + 1000, "memory grows with each"
+    assert left[-1] < 20000, "too much stays"
+    good.s.close()
+    expect("greed leaves nothing", [])
 
 
 def fair(w):
@@ -403,7 +435,7 @@ def names(w):
     assert os.stat(w.path).st_mode & 0o777 == 0o600
 
 
-TESTS = [names, drawing, opening, hostile, crowd, fair, cost]
+TESTS = [names, drawing, opening, hostile, crowd, greed, fair, cost]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
     server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp"],

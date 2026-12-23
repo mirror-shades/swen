@@ -1,6 +1,6 @@
 module markup from "../markup.doxa"
 module patch from "../patch.doxa"
-import Scene, NONE from "../scene.doxa"
+import Scene, NONE, GUEST, APP_NODES, APP_TEXT from "../scene.doxa"
 
 const SOURCE is "root \{
     system \{
@@ -26,6 +26,104 @@ function rejects(^s :: Scene, p :: patch.Patch, why :: string) {
     @assert(@length(errors) == 1, "not rejected: {why}")
     @assert(@find(errors[0], why) >= 0, "wanted {why}, got {errors[0]}")
     @assert(s.count() == before, "a rejected op left nodes behind: {why}")
+}
+
+function guest(^s :: Scene, root :: int, owner :: int) {
+    const error is markup.loadApp(^s, owner, root, "app \{ id a size (9, 9) nodes [ text \{ id t body \"abc\" \} container \{ id c \} ] \}")
+    @assert(error == "", error)
+}
+
+function boxes(count :: int) returns string {
+    var out is ""
+    for i while i < count do i += 1 {
+        @push(out, "rect \{ size (1, 1) \} ")
+    }
+    return out
+}
+
+# What an app has is counted to the last node and byte, wherever it changes.
+function expectUsage(^s :: Scene, owner :: int, what :: string) {
+    var nodes is 0
+    var bytes is 0
+    for n while n < s.slots() do n += 1 {
+        if s.kind[n] != .Free and s.owner[n] == owner then {
+            nodes += 1
+            bytes += @length(s.body(n)) + @length(s.id(n))
+        }
+    }
+    @assert(s.nodesOf(owner) == nodes and s.textOf(owner) == bytes, "{what}: counted {s.nodesOf(owner)} and {s.textOf(owner)}, has {nodes} and {bytes}")
+}
+
+function tell(^s :: Scene, owner :: int, p :: patch.Patch, wanted :: string) {
+    const before is s.nodesOf(owner)
+    const errors is patch.apply(^s, owner, [p])
+    if wanted == "" then { @assert(@length(errors) == 0, "refused: {errors}") }
+    else {
+        @assert(@length(errors) == 1 and @find(errors[0], wanted) >= 0, "wanted {wanted}, got {errors}")
+        @assert(s.nodesOf(owner) == before, "a refused op left nodes: {wanted}")
+    }
+    expectUsage(^s, owner, "after {wanted}")
+}
+
+public function limits() {
+    const one is GUEST
+    const two is GUEST + 1
+    var s is Scene.new()
+    const doc is markup.load(^s, SOURCE, 100, 100)
+    guest(^s, doc.root, one)
+    guest(^s, doc.root, two)
+    expectUsage(^s, one, "opened")
+
+    # Exactly the limit fits, and not one more.
+    tell(^s, one, patch.insertChild("c", 0, boxes(APP_NODES - 3)), "")
+    @assert(s.nodesOf(one) == APP_NODES, "full: {s.nodesOf(one)}")
+    tell(^s, one, patch.insertChild("a", 0, boxes(1)), "too many nodes")
+    tell(^s, two, patch.insertChild("a", 0, boxes(1)), "")
+    # All of it can be replaced by as much, but not by more.
+    tell(^s, one, patch.replaceChildren("c", boxes(APP_NODES - 2)), "too many nodes")
+    tell(^s, one, patch.replaceChildren("c", boxes(APP_NODES - 3)), "")
+    tell(^s, one, patch.removeNode("t"), "")
+    tell(^s, one, patch.insertChild("a", 0, "text \{ id t body \"abc\" \}"), "")
+    tell(^s, one, patch.replaceChildren("c", ""), "")
+
+    # Text, however it is set.
+    var large is "0123456789abcdef"
+    while @length(large) < APP_TEXT {
+        large is large + large
+    }
+    const rest is APP_TEXT - s.textOf(one) + 3
+    tell(^s, one, patch.setText("t", @slice(large, 0, rest)), "")
+    @assert(s.textOf(one) == APP_TEXT, "full of text: {s.textOf(one)}")
+    tell(^s, one, patch.insertChild("a", 0, "text \{ body \"x\" \}"), "too much text")
+    tell(^s, one, patch.setProperty("c", "id", "cc"), "too much text")
+    tell(^s, one, patch.setText("t", @slice(large, 0, rest) + "x"), "too much text")
+    tell(^s, one, patch.setProperty("t", "body", "\"\""), "")
+    tell(^s, one, patch.setProperty("c", "id", "cc"), "")
+
+    # The counts go along to another scene, and nothing stays behind.
+    var other is Scene.new()
+    const nodes is s.nodesOf(one)
+    const bytes is s.textOf(one)
+    const root is s.moveTo(^other, doc.root)
+    expectUsage(^other, one, "moved")
+    expectUsage(^other, two, "moved")
+    @assert(other.nodesOf(one) == nodes and other.textOf(one) == bytes, "moved: {other.nodesOf(one)} and {other.textOf(one)}")
+    @assert(s.nodesOf(one) == 0 and s.textOf(one) == 0, "left behind")
+
+    # All apps together, and the user's own file apart from them.
+    var full is Scene.new()
+    const desk is full.create(.Container, 0)
+    for i while i < 10 do i += 1 {
+        guest(^full, desk, GUEST + i)
+        tell(^full, GUEST + i, patch.insertChild("c", 0, boxes(APP_NODES - 3)), "")
+    }
+    const error is markup.loadApp(^full, GUEST + 10, desk, "app \{ id a size (9, 9) \}")
+    @assert(@find(error, "together") > 0 and full.nodesOf(GUEST + 10) == 0, error)
+    const mine is markup.loadNodes(^full, 1, desk, -1, boxes(APP_NODES + 5))
+    @assert(mine == "", mine)
+    full.remove(full.parent[full.find(GUEST + 3, "c")])
+    guest(^full, desk, GUEST + 10)
+    expectUsage(^full, GUEST + 10, "after room was made")
 }
 
 public function run() {

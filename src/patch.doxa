@@ -5,7 +5,7 @@
 # outlive the frame that received it.
 
 module markup from "./markup.doxa"
-import Scene, Kind, NONE, inRange, X, Y, WIDTH, HEIGHT, MATRIX, FIXED from "./scene.doxa"
+import Scene, Kind, NONE, DESKTOP, inRange, X, Y, WIDTH, HEIGHT, MATRIX, FIXED from "./scene.doxa"
 
 public enum Op {
     SetText, SetBackground, SetForeground, SetPosition, SetSize, SetTransform,
@@ -107,6 +107,8 @@ function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
     match p.op {
         .SetText then {
             if kind != .Text then return "not a text node"
+            const full is scene.refusal(owner, 0, @length(p.text) - @length(scene.body(s)))
+            if full != "" then return full
             scene.setBody(s, p.text)
         },
         .SetBackground then {
@@ -166,15 +168,22 @@ function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
 # The new children may reuse the ids of the old, so the old ones go first and
 # come back if the new ones turn out to be invalid.
 function replaceAll(^scene :: Scene, owner :: int, s :: int, nodes :: string) returns string {
-    const aside is scene.create(.Container, owner)
+    # The desktop's, so that it does not count as one of the owner's nodes.
+    const aside is scene.create(.Container, DESKTOP)
+    var old_nodes is 0
+    var old_text is 0
     var ids :: string[] is []
     var slots :: int[] is []
     while scene.first[s] != NONE {
         const child is scene.first[s]
         scene.insert(aside, child, -1)
         hideIds(^scene, child, ^slots, ^ids)
+        weigh(^scene, child, ^old_nodes, ^old_text)
     }
+    # Both are there for a moment, and only the new have to fit.
+    scene.spare(old_nodes, old_text)
     const error is markup.loadNodes(^scene, owner, s, -1, nodes)
+    scene.spare(0, 0)
     if error != "" then {
         each slot at i in slots {
             scene.setId(slot, ids[i])
@@ -185,6 +194,17 @@ function replaceAll(^scene :: Scene, owner :: int, s :: int, nodes :: string) re
     }
     scene.remove(aside)
     return error
+}
+
+# How many nodes hang from one, itself included, and the bytes of their text.
+function weigh(^scene :: Scene, s :: int, ^nodes :: int, ^bytes :: int) {
+    nodes += 1
+    bytes += @length(scene.body(s)) + @length(scene.id(s))
+    var c is scene.first[s]
+    while c != NONE {
+        weigh(^scene, c, ^nodes, ^bytes)
+        c is scene.next[c]
+    }
 }
 
 function hideIds(^scene :: Scene, s :: int, ^slots :: int[], ^ids :: string[]) {

@@ -2,7 +2,7 @@
 
 How an app in its own process shows a UI through Swen. [contract.md](./contract.md)
 says what the messages mean; this says how they travel, and in what order to build
-it. Steps 1 and 2 are built.
+it. Steps 1 to 3 are built.
 
 ## Goals
 
@@ -120,9 +120,10 @@ Not covered: apps that stay within the limits and are slow to draw.
 2. **Done: connect and draw.** `Hello`, `Open`, `Batch`, `Rejected` and `Shown`. An
    app's nodes go when it leaves or dies, and stay when the desktop is loaded again
    with `r`. `src/demo.doxa` is an app that links only libc.
-3. **Limits** on nodes and text for each app. Malformed messages, floods and thousands
-   of connections are tested already (`tests/apps.py`).
-4. **An app row in `-- compare`**, to count both processes.
+3. **Done: limits**, for each app and for all together. `tests/apps.py` also covers
+   malformed messages, floods, thousands of connections and apps that take all they can.
+4. **An app row in `-- compare`**, to count both processes. Its 10,000 boxes are 20,001
+   nodes, just over what an app may have, so that size needs fewer or a higher limit.
 5. **Input.** Presses first, then movement, scrolling, keyboard and focus.
 6. **Wayland apps as nodes**, for the comparison below.
 
