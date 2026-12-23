@@ -229,7 +229,7 @@ function runDocument(^session :: Session, ^kept :: Scene) {
         } else if event == 2 then {
             press(^scene, root, w, h)
         } else if event == 4 then {
-            host.present()
+            host.presentAll()
         } else {
             var new_w is session.width
             var new_h is session.height

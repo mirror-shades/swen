@@ -28,7 +28,7 @@
 
 [performance.md](./performance.md) has the targets and how Swen compares today.
 
-- [ ] Show only the damaged part of the window, not all of it.
+- [x] Show only the damaged part of the window, not all of it.
 - [ ] Lay out only what changed.
 
 ## Next: apps

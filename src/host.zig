@@ -15,8 +15,15 @@ var ruler_surface: ?*c.cairo_surface_t = null;
 var ruler: ?*c.cairo_t = null;
 
 var window: ?*c.SDL_Window = null;
-var renderer: ?*c.SDL_Renderer = null;
-var texture: ?*c.SDL_Texture = null;
+/// The canvas's pixels as SDL sees them; it owns none of them.
+var picture: ?*c.SDL_Surface = null;
+/// The parts of the window that differ from what is on the screen.
+var stale: [16]c.SDL_Rect = undefined;
+var stale_count: usize = 0;
+/// The whole window does: it is new, resized or was covered.
+var stale_all = true;
+var shown_w: c_int = 0;
+var shown_h: c_int = 0;
 var event_x: i64 = 0;
 var event_y: i64 = 0;
 
@@ -32,18 +39,25 @@ pub fn canvasOpen(w: i64, h: i64) bool {
     }
     surface = s;
     cr = c.cairo_create(s);
-    if (renderer) |r| {
-        texture = c.SDL_CreateTexture(r, c.SDL_PIXELFORMAT_ARGB8888, c.SDL_TEXTUREACCESS_STREAMING, @intCast(w), @intCast(h));
-        if (texture == null) return false;
-    }
+    picture = c.SDL_CreateRGBSurfaceWithFormatFrom(
+        c.cairo_image_surface_get_data(s),
+        @intCast(w),
+        @intCast(h),
+        32,
+        c.cairo_image_surface_get_stride(s),
+        c.SDL_PIXELFORMAT_ARGB8888,
+    );
+    if (picture == null) return false;
+    _ = c.SDL_SetSurfaceBlendMode(picture, c.SDL_BLENDMODE_NONE);
+    stale_all = true;
     return true;
 }
 
 fn canvasClose() void {
-    if (texture) |t| c.SDL_DestroyTexture(t);
+    if (picture) |p| c.SDL_FreeSurface(p);
     if (cr) |x| c.cairo_destroy(x);
     if (surface) |s| c.cairo_surface_destroy(s);
-    texture = null;
+    picture = null;
     cr = null;
     surface = null;
 }
@@ -283,34 +297,61 @@ pub fn windowOpen(w: i64, h: i64) bool {
     const centered = c.SDL_WINDOWPOS_CENTERED;
     window = c.SDL_CreateWindow("swen", centered, centered, @intCast(w), @intCast(h), c.SDL_WINDOW_RESIZABLE);
     if (window == null) return false;
-    renderer = c.SDL_CreateRenderer(window, -1, 0);
-    return renderer != null;
+    stale_all = true;
+    return c.SDL_GetWindowSurface(window) != null;
 }
 
-/// Sends a repainted part of the canvas to the window's texture.
+/// Marks a repainted part of the canvas, in whole pixels, for the next `present`.
 pub fn upload(x0: f64, y0: f64, x1: f64, y1: f64) void {
-    const s = surface orelse return;
-    c.cairo_surface_flush(s);
-    const rect: c.SDL_Rect = .{
+    if (stale_count == stale.len) {
+        stale_all = true;
+        return;
+    }
+    stale[stale_count] = .{
         .x = @intFromFloat(x0),
         .y = @intFromFloat(y0),
         .w = @intFromFloat(x1 - x0),
         .h = @intFromFloat(y1 - y0),
     };
-    const stride = c.cairo_image_surface_get_stride(s);
-    const at = @as(usize, @intCast(rect.y)) * @as(usize, @intCast(stride)) + @as(usize, @intCast(rect.x)) * 4;
-    _ = c.SDL_UpdateTexture(texture, &rect, c.cairo_image_surface_get_data(s) + at, stride);
+    stale_count += 1;
 }
 
+/// Puts the marked parts on the screen, and only those: copying the whole window
+/// for one changed word costs far more than drawing the word.
 pub fn present() void {
-    var w: c_int = 0;
-    var h: c_int = 0;
-    _ = c.SDL_QueryTexture(texture, null, null, &w, &h);
-    const to: c.SDL_Rect = .{ .x = 0, .y = 0, .w = w, .h = h };
-    _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    _ = c.SDL_RenderClear(renderer);
-    _ = c.SDL_RenderCopy(renderer, texture, null, &to);
-    c.SDL_RenderPresent(renderer);
+    // SDL makes a new, empty surface after a resize.
+    const target = c.SDL_GetWindowSurface(window) orelse return;
+    if (target.*.w != shown_w or target.*.h != shown_h) stale_all = true;
+    if (surface) |s| c.cairo_surface_flush(s);
+
+    if (stale_all) {
+        _ = c.SDL_FillRect(target, null, c.SDL_MapRGB(target.*.format, 0, 0, 0));
+        _ = c.SDL_BlitSurface(picture, null, target, null);
+        _ = c.SDL_UpdateWindowSurface(window);
+    } else {
+        // A blit reports the part that was inside the window, maybe none.
+        var sent: [stale.len]c.SDL_Rect = undefined;
+        var count: usize = 0;
+        for (stale[0..stale_count]) |part| {
+            var from = part;
+            var to = part;
+            _ = c.SDL_BlitSurface(picture, &from, target, &to);
+            if (to.w <= 0 or to.h <= 0) continue;
+            sent[count] = to;
+            count += 1;
+        }
+        if (count > 0) _ = c.SDL_UpdateWindowSurfaceRects(window, &sent, @intCast(count));
+    }
+    stale_all = false;
+    stale_count = 0;
+    shown_w = target.*.w;
+    shown_h = target.*.h;
+}
+
+/// Puts the whole window on the screen again, as after it was covered.
+pub fn presentAll() void {
+    stale_all = true;
+    present();
 }
 
 /// Sleeps until something happens the compositor cares about.
@@ -355,9 +396,7 @@ pub fn eventY() i64 {
 
 pub fn close() void {
     canvasClose();
-    if (renderer) |r| c.SDL_DestroyRenderer(r);
     if (window) |w| c.SDL_DestroyWindow(w);
-    renderer = null;
     window = null;
     c.SDL_Quit();
 }

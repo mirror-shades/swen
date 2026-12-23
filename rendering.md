@@ -45,8 +45,8 @@ repaint, and vary by about 10% between runs.
 The comparison in [performance.md](./performance.md) shows that small changes are
 slow, and that drawing is not why. These two come before strips.
 
-- [ ] **Send only the changed part to the window.** The whole window is copied today,
-      about 5 ms for one word.
+- [x] **Send only the changed part to the window.** The whole window used to be
+      copied, about 5 ms for one word.
 - [ ] **Lay out only what changed.** The talk's rule, not to schedule what does not
       show, one step earlier: a group that keeps its bounds between frames can be
       skipped when it is unchanged or out of sight. Long flat lists need splitting
