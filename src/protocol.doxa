@@ -6,6 +6,7 @@
 
 module wire from "./wire.zig"
 import Patch, Op from "./patch.doxa"
+import NONE from "./scene.doxa"
 
 public const VERSION is 1
 
@@ -48,7 +49,9 @@ public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
         each op at i in OPS {
             if op == p.op then wire.putInt(i + 1)
         }
-        wire.putText(p.node)
+        # A number for an id, or -1 and then its text.
+        wire.putInt(p.number)
+        if p.number < 0 then wire.putText(p.node)
         if p.op == .SetProperty then wire.putText(p.key)
         if hasText(p.op) then wire.putText(p.text)
         if hasValue(p.op) then wire.putInt(p.value)
@@ -75,7 +78,9 @@ public function takeBatch() returns Patch[] {
             return batch
         }
         const op is OPS[code - 1]
-        const node is wire.takeText()
+        const said is wire.takeInt()
+        const number is if said < 0 then NONE else said
+        const node is if number == NONE then wire.takeText() else ""
         const key is if op == .SetProperty then wire.takeText() else ""
         const text is if hasText(op) then wire.takeText() else ""
         var value is 0
@@ -85,7 +90,7 @@ public function takeBatch() returns Patch[] {
         for k while k < numbersIn(op) do k += 1 {
             @push(numbers, wire.takeFloat())
         }
-        @push(batch, $Patch { op is op, node is node, text is text, key is key, numbers is numbers, value is value })
+        @push(batch, $Patch { op is op, node is node, number is number, text is text, key is key, numbers is numbers, value is value })
     }
     return batch
 }

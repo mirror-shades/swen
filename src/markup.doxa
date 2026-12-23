@@ -6,7 +6,7 @@
 # Errors are strings, "line:column: what is wrong"; "" means success. After
 # the first error the parser stops consuming, so every loop ends.
 
-import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT from "./scene.doxa"
+import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_NUMBER, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT from "./scene.doxa"
 
 enum Tok { Word, Number, Str, Symbol, End }
 
@@ -233,6 +233,21 @@ struct Parser {
         return false
     }
 
+    # A whole number from 0 to MAX_NUMBER.
+    method numberId() returns int {
+        const text is this.tokens[this.pos].text
+        var n is 0
+        each b in @unpack(text) {
+            if isDigit(b) then n is n * 10 + b - 0x30
+            if not isDigit(b) or n > MAX_NUMBER then {
+                this.fail("a number for an id is whole, from 0 to {MAX_NUMBER}")
+                return 0
+            }
+        }
+        this.step()
+        return n
+    }
+
     # Remembers which of the numbers just read follow the screen; they were for
     # the node's numbers from `number` on.
     method bind(^scene :: Scene, s :: int, number :: int) {
@@ -334,7 +349,7 @@ struct Parser {
             if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then {
                 this.pos is start
                 this.fail("{what} needs a size above zero")
-            } else if owner != DESKTOP and scene.id(s) == "" then {
+            } else if owner != DESKTOP and not scene.isNamed(s) then {
                 this.pos is start
                 this.fail("app needs an id")
             }
@@ -406,7 +421,15 @@ struct Parser {
         this.sources is []
         const kind is scene.kind[s]
         const boxed is kind == .Rect or kind == .Container
-        if name == "id" then {
+        if name == "id" and this.tokens[this.pos].kind == .Number then {
+            const n is this.numberId()
+            const other is scene.findNumber(scene.owner[s], n)
+            if other != NONE and other != s then {
+                this.pos is start
+                this.fail("id {n} is already used")
+            }
+            if this.error == "" then scene.setNumber(s, n)
+        } else if name == "id" then {
             const text is this.tokens[this.pos].text
             const quoted is this.tokens[this.pos].kind == .Str
             if quoted then this.step() else this.word()

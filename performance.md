@@ -115,10 +115,21 @@ For 15 seconds without a pause, 10,552 replacements of 20 boxes took Swen from 1
 
 - **Swen loses when very many nodes change at once.** Finding each by its id, setting
   it and following the change takes 2 to 3 us a box, seen or not; drawing does not grow.
-  The text ids cost most of it.
+  See below for what numbers in place of text ids changed.
 - **The slowest 1% of large changes take about twice the median**, in all four.
 - **Qt Quick is at a disadvantage.** It is made for the GPU, and an app with thousands
   of rows would use a list view that makes only the visible ones.
+
+### Numbers for ids
+
+The tables above are from before a node's id could be a number (`id 17`). The race uses
+numbers for Swen since. Old and new in turn, three rounds: every colour of 50,000 boxes
+went from 155 to 120 ms (0.77 to 0.87 of the old cost), which is still about three times
+that of Widgets. With 5,000 boxes or fewer the difference is within the noise.
+
+Finding a node went from 0.3-0.4 us to 0.02. As much again went on `each p in batch`,
+which copies every patch; `apply` now goes by index. What is left for a box is mostly
+building its patch (0.7 us) and following the change in the layout (0.4 us).
 
 ## Why Qt is quick
 

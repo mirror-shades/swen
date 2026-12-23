@@ -113,7 +113,7 @@ function dumpNode(^scene :: Scene, ^layout :: Layout, s :: int, depth :: int, ar
     }
     const kind is @string(scene.kind[s])
     @push(line, @slice(kind, 1, @length(kind) - 1))
-    if scene.id(s) != "" then @push(line, " #{scene.id(s)}")
+    if scene.isNamed(s) then @push(line, " #{scene.label(s)}")
     if scene.body(s) != "" then @push(line, " \"{scene.body(s)}\"")
     @push(line, " owner {scene.owner[s]}")
     const shown is around and scene.visible[s] and scene.opacity[s] > 0.0
@@ -291,7 +291,7 @@ function resize(^session :: Session, ^scene :: Scene, width :: int, height :: in
 # Names what was pressed. Delivering it to the owner is the protocol's job.
 function press(^scene :: Scene, ^layout :: Layout) {
     const s is layout.hitTest(^scene, @float(host.eventX()), @float(host.eventY()))
-    if s != NONE then @print("press: {scene.kind[s]} #{scene.id(s)} owner {scene.owner[s]}\n")
+    if s != NONE then @print("press: {scene.kind[s]} #{scene.label(s)} owner {scene.owner[s]}\n")
 }
 
 function main() {

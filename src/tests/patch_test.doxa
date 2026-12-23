@@ -65,6 +65,60 @@ function tell(^s :: Scene, owner :: int, p :: patch.Patch, wanted :: string) {
     expectUsage(^s, owner, "after {wanted}")
 }
 
+# Numbers name nodes as texts do, apart from them, through every way a node can go.
+public function numbered() {
+    var s is Scene.new()
+    const doc is markup.load(^s, "root \{
+        system \{
+            app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"a\" \} text \{ id \"2\" body \"b\" \} container \{ id 0 nodes [ rect \{ id 7 size (1, 1) \} ] \} ] \}
+            app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"theirs\" \} ] \}
+        \} desktop \{ size (9, 9) \} \}", 9, 9)
+    @assert(doc.error == "", doc.error)
+    var wrong is patch.apply(^s, 1, [patch.byNumber(2, patch.setText("", "number")), patch.setText("2", "text")])
+    @assert(@length(wrong) == 0, "{wrong}")
+    @assert(s.body(s.findNumber(1, 2)) == "number" and s.body(s.find(1, "2")) == "text", "a number is not its text")
+    @assert(s.body(s.findNumber(2, 2)) == "theirs", "numbers are apart for each owner")
+    wrong is patch.apply(^s, 1, [patch.byNumber(99, patch.setText("", "x")), patch.byNumber(1, patch.insertChild("", 0, "rect \{ id 7 size (1, 1) \}"))])
+    @assert(@length(wrong) == 2, "both refused: {wrong}")
+    @assert(wrong[0] == "op 0 on 99: no such node" and @find(wrong[1], "id 7 is already used") > 0, "{wrong}")
+
+    # Children put back after a bad replacement have their numbers again.
+    wrong is patch.apply(^s, 1, [patch.byNumber(0, patch.replaceChildren("", "rect \{ id 7 size (1, 1) \} oops"))])
+    @assert(@length(wrong) == 1 and s.findNumber(1, 7) != NONE, "put back: {wrong}")
+    wrong is patch.apply(^s, 1, [patch.byNumber(0, patch.replaceChildren("", "rect \{ id 7 size (2, 2) \}"))])
+    @assert(@length(wrong) == 0 and s.w[s.findNumber(1, 7)] == 2.0, "replaced: {wrong}")
+
+    # From number to text and back, and gone with the node.
+    wrong is patch.apply(^s, 1, [patch.byNumber(7, patch.setProperty("", "id", "seven"))])
+    @assert(@length(wrong) == 0 and s.findNumber(1, 7) == NONE and s.find(1, "seven") != NONE, "to text: {wrong}")
+    wrong is patch.apply(^s, 1, [patch.setProperty("seven", "id", "2147483647")])
+    @assert(@length(wrong) == 0 and s.find(1, "seven") == NONE and s.findNumber(1, 2147483647) != NONE, "to a number: {wrong}")
+    each bad in ["2147483648", "1.5", "-1", "99999999999999999999999"] {
+        @assert(@length(patch.apply(^s, 1, [patch.byNumber(2, patch.setProperty("", "id", bad))])) == 1, "taken as an id: {bad}")
+    }
+    var other is Scene.new()
+    s.moveTo(^other, doc.root)
+    @assert(other.body(other.findNumber(1, 2)) == "number" and s.findNumber(1, 2) == NONE, "moved")
+    other.remove(other.findNumber(1, 0))
+    @assert(other.findNumber(1, 2147483647) == NONE, "removed")
+
+    # Many at once, in and out, while the index grows.
+    var many is Scene.new()
+    var slots :: int[] is []
+    for i while i < 5000 do i += 1 {
+        const n is many.create(.Rect, 1 + i % 3)
+        many.setNumber(n, i * 1048576 % 2147483647)
+        @push(slots, n)
+    }
+    for i while i < 5000 do i += 2 {
+        many.remove(slots[i])
+    }
+    for i while i < 5000 do i += 1 {
+        const wanted is if i % 2 == 0 then NONE else slots[i]
+        @assert(many.findNumber(1 + i % 3, i * 1048576 % 2147483647) == wanted, "number {i}")
+    }
+}
+
 public function limits() {
     const one is GUEST
     const two is GUEST + 1

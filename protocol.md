@@ -18,7 +18,7 @@ it. Steps 1 to 3 are built.
 | Connection | A Unix stream socket, `$XDG_RUNTIME_DIR/swen-0`, for the same user only | Local, ordered, and tells Swen when an app dies |
 | Framing | A length and a type before each message, 1 MB at most | A bad length is caught before anything is read |
 | Encoding | Binary, little-endian. Markup stays text | Changes are frequent and small; nobody types them |
-| Naming nodes | The string ids patches use now | A whole patch, lookup included, takes 2-5 us |
+| Naming nodes | A text or a number from 0 to 2147483647, as the app likes; `17` and `"17"` are different ids. An op says the number, or -1 and then the text | A number is found in 0.02 us, a text in 0.3-0.4 |
 | Waking up | One `poll` in `host.zig` on the display's connection and every app's socket | Waking SDL's own wait costs about five times as much |
 
 **Waiting without SDL.** SDL can only wait for its own events, so an app's message

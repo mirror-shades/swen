@@ -16,6 +16,8 @@ public struct Patch {
     public op :: Op,
     # The target's id, within the calling app.
     public node :: string,
+    # The same as a number, or NONE when `node` says it.
+    public number :: int,
     # Text, a property's value, or nodes as markup.
     public text :: string,
     # A property's name.
@@ -26,7 +28,14 @@ public struct Patch {
 }
 
 function make(op :: Op, node :: string, text :: string, numbers :: float[], value :: int) returns Patch {
-    return $Patch { op is op, node is node, text is text, key is "", numbers is numbers, value is value }
+    return $Patch { op is op, node is node, number is NONE, text is text, key is "", numbers is numbers, value is value }
+}
+
+# The same op for the node whose id is a number: `byNumber(17, setText("", "hello"))`.
+public function byNumber(number :: int, p :: Patch) returns Patch {
+    var q is p
+    q.number is number
+    return q
 }
 
 public function setText(node :: string, text :: string) returns Patch {
@@ -59,7 +68,7 @@ public function setVisibility(node :: string, visible :: tetra) returns Patch {
 
 # `value` as markup spells it, such as "0.5" or "(10, 20)".
 public function setProperty(node :: string, key :: string, value :: string) returns Patch {
-    return $Patch { op is Op.SetProperty, node is node, text is value, key is key, numbers is [], value is 0 }
+    return $Patch { op is Op.SetProperty, node is node, number is NONE, text is value, key is key, numbers is [], value is 0 }
 }
 
 # `nodes` is markup, as it would stand inside `nodes [ ]`.
@@ -80,9 +89,13 @@ public function replaceChildren(parent :: string, nodes :: string) returns Patch
 # drawn until the caller makes a frame, so a batch appears all at once.
 public function apply(^scene :: Scene, owner :: int, batch :: Patch[]) returns string[] {
     var errors :: string[] is []
-    each p at i in batch {
-        const error is applyOne(^scene, owner, p)
-        if error != "" then @push(errors, "op {i} on '{p.node}': {error}")
+    # By index, as `each` would copy every patch, which costs more than applying it.
+    for i while i < @length(batch) do i += 1 {
+        const error is applyOne(^scene, owner, batch[i])
+        if error != "" then {
+            const name is if batch[i].number == NONE then "'" + batch[i].node + "'" else "{batch[i].number}"
+            @push(errors, "op {i} on {name}: {error}")
+        }
     }
     return errors
 }
@@ -90,11 +103,11 @@ public function apply(^scene :: Scene, owner :: int, batch :: Patch[]) returns s
 function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
     # Looking the id up among the owner's nodes is what keeps apps apart:
     # another app's node cannot be named at all.
-    const s is scene.find(owner, p.node)
+    const s is if p.number == NONE then scene.find(owner, p.node) else scene.findNumber(owner, p.number)
     if s == NONE then return "no such node"
     const kind is scene.kind[s]
-    each v in p.numbers {
-        if not inRange(v) then return "number out of range"
+    for i while i < @length(p.numbers) do i += 1 {
+        if not inRange(p.numbers[i]) then return "number out of range"
     }
 
     # Where an app is, and that it stays within its bounds, is not up to it.
@@ -173,11 +186,12 @@ function replaceAll(^scene :: Scene, owner :: int, s :: int, nodes :: string) re
     var old_nodes is 0
     var old_text is 0
     var ids :: string[] is []
+    var id_numbers :: int[] is []
     var slots :: int[] is []
     while scene.first[s] != NONE {
         const child is scene.first[s]
         scene.insert(aside, child, -1)
-        hideIds(^scene, child, ^slots, ^ids)
+        hideIds(^scene, child, ^slots, ^ids, ^id_numbers)
         weigh(^scene, child, ^old_nodes, ^old_text)
     }
     # Both are there for a moment, and only the new have to fit.
@@ -186,7 +200,7 @@ function replaceAll(^scene :: Scene, owner :: int, s :: int, nodes :: string) re
     scene.spare(0, 0)
     if error != "" then {
         each slot at i in slots {
-            scene.setId(slot, ids[i])
+            if id_numbers[i] == NONE then scene.setId(slot, ids[i]) else scene.setNumber(slot, id_numbers[i])
         }
         while scene.first[aside] != NONE {
             scene.insert(s, scene.first[aside], -1)
@@ -207,16 +221,16 @@ function weigh(^scene :: Scene, s :: int, ^nodes :: int, ^bytes :: int) {
     }
 }
 
-function hideIds(^scene :: Scene, s :: int, ^slots :: int[], ^ids :: string[]) {
-    const id is scene.id(s)
-    if id != "" then {
+function hideIds(^scene :: Scene, s :: int, ^slots :: int[], ^ids :: string[], ^id_numbers :: int[]) {
+    if scene.isNamed(s) then {
         @push(slots, s)
-        @push(ids, id)
+        @push(ids, scene.id(s))
+        @push(id_numbers, scene.number[s])
         scene.setId(s, "")
     }
     var c is scene.first[s]
     while c != NONE {
-        hideIds(^scene, c, ^slots, ^ids)
+        hideIds(^scene, c, ^slots, ^ids, ^id_numbers)
         c is scene.next[c]
     }
 }

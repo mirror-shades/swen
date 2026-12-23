@@ -15,6 +15,8 @@ import Layout from "./layout.doxa"
 import file, process, time from @std()
 
 const SEEN is 500
+# A box's id is its number; that of its word is this much more.
+const TEXTS is 100000
 
 function least(a :: int, b :: int) returns int {
     return if a < b then a else b
@@ -27,30 +29,30 @@ function colorOf(i :: int, step :: int, alpha :: int) returns int {
 function change(name :: string, step :: int, count :: int) returns Patch[] {
     var batch :: Patch[] is []
     const seen is least(count, SEEN)
-    if name == "word" then @push(batch, patch.setText("t{step * 7 % seen}", "n {1000 + step}"))
+    if name == "word" then @push(batch, patch.byNumber(TEXTS + step * 7 % seen, patch.setText("", "n {1000 + step}")))
     if name == "drag" then @push(batch, patch.setPosition("d", @float(step * 5 % 1200), @float(step * 3 % 680)))
     if name == "scroll" then @push(batch, patch.setPosition("g", 0.0, @float(-(step % 100) * 3)))
     if name == "churn" then {
         for k while k < 20 do k += 1 {
             const i is (step * 20 + k) % seen
-            @push(batch, patch.removeNode("b{i}"))
-            @push(batch, patch.insertChild("g", -1, "rect \{ id b{i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({(i + step) % 16 * 12}, 90, 120, 255) nodes [ text \{ id t{i} position (0, 5) text_size 12 color (255, 255, 255, 255) body \"n {step}\" \} ] \}"))
+            @push(batch, patch.byNumber(i, patch.removeNode("")))
+            @push(batch, patch.insertChild("g", -1, "rect \{ id {i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({(i + step) % 16 * 12}, 90, 120, 255) nodes [ text \{ id {TEXTS + i} position (0, 5) text_size 12 color (255, 255, 255, 255) body \"n {step}\" \} ] \}"))
         }
     }
     if name == "words" then {
         for i while i < seen do i += 1 {
-            @push(batch, patch.setText("t{i}", "n {1000 + (i + step) % 1000}"))
+            @push(batch, patch.byNumber(TEXTS + i, patch.setText("", "n {1000 + (i + step) % 1000}")))
         }
     }
     if name == "pile" then {
         for i while i < 100 do i += 1 {
-            @push(batch, patch.setBackground("b{i}", colorOf(i, step, 128)))
+            @push(batch, patch.byNumber(i, patch.setBackground("", colorOf(i, step, 128))))
         }
     }
     if name == "colours" or name == "round" or name == "clear" then {
         const alpha is if name == "clear" then 128 else 255
         for i while i < count do i += 1 {
-            @push(batch, patch.setBackground("b{i}", colorOf(i, step, alpha)))
+            @push(batch, patch.byNumber(i, patch.setBackground("", colorOf(i, step, alpha))))
         }
     }
     return batch
@@ -61,13 +63,13 @@ function before(name :: string, count :: int) returns Patch[] {
     var batch is [patch.setPosition("g", 0.0, 0.0), patch.setPosition("d", 0.0, 0.0)]
     if name == "pile" then {
         for i while i < 100 do i += 1 {
-            @push(batch, patch.setSize("b{i}", 640.0, 360.0))
-            @push(batch, patch.setBackground("b{i}", colorOf(i, 0, 128)))
+            @push(batch, patch.byNumber(i, patch.setSize("", 640.0, 360.0)))
+            @push(batch, patch.byNumber(i, patch.setBackground("", colorOf(i, 0, 128))))
         }
     }
     if name == "round" or name == "clear" then {
         for i while i < count do i += 1 {
-            @push(batch, patch.setProperty("b{i}", "radius", if name == "round" then "8" else "0"))
+            @push(batch, patch.byNumber(i, patch.setProperty("", "radius", if name == "round" then "8" else "0")))
         }
     }
     return batch

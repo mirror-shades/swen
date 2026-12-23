@@ -35,6 +35,7 @@ const GENERATION is 1048576
 # Coordinates, sizes and matrix entries beyond this are refused at the door, so
 # no later arithmetic can overflow.
 public const LIMIT is 1000000.0
+public const MAX_NUMBER is 2147483647
 public const MAX_TEXT_SIZE is 4096.0
 
 # The numbers of a node that can follow the size of the screen, and what they can
@@ -130,6 +131,8 @@ public struct Scene {
     id_next :: int[],
     id_hash :: int[],
     ids :: int,
+    # A node's id when that is a number and not text, or NONE.
+    public number :: int[],
 
     # What each connected app has: its nodes, and the bytes of their text and ids.
     # An entry without nodes is free. `last_account` is where to look first.
@@ -163,7 +166,7 @@ public struct Scene {
             follows is [], stacked is [], touched is [], moved is [], lonely is [],
             changed is [], bereft is [], unmeasured is [],
             text is pool,
-            buckets is [], id_next is [], id_hash is [], ids is 0,
+            buckets is [], id_next is [], id_hash is [], ids is 0, number is [],
             account_owner is [], account_nodes is [], account_text is [],
             last_account is 0, guest_nodes is 0, guest_text is 0,
             spared_nodes is 0, spared_text is 0,
@@ -220,7 +223,7 @@ public struct Scene {
         other.setHittable(n, this.hittable[s])
         other.follows[n] is this.follows[s]
         other.setBody(n, this.body(s))
-        other.setId(n, this.id(s))
+        if this.number[s] == NONE then other.setId(n, this.id(s)) else other.setNumber(n, this.number[s])
         if parent != NONE then other.insert(parent, n, -1)
         var c is this.first[s]
         while c != NONE {
@@ -320,6 +323,7 @@ public struct Scene {
         @push(this.unmeasured, false)
         @push(this.id_next, NONE)
         @push(this.id_hash, 0)
+        @push(this.number, NONE)
         this.text.addRun()
         this.text.addRun()
         this.free_head is s
@@ -638,14 +642,51 @@ public struct Scene {
         return this.text.get(s * 2 + 1)
     }
 
+    # Gives a node a text for its id, in place of what it had. "" takes it away.
     public method setId(s :: int, id :: string) {
-        if this.text.size(s * 2 + 1) > 0 then this.unlinkId(s)
+        this.unname(s)
         this.writeText(s, s * 2 + 1, id)
-        if id == "" then return
-        this.id_hash[s] is hashId(this.owner[s], id)
+        if id != "" then this.enter(s, hashId(this.owner[s], id))
+    }
+
+    # Gives a node a number for its id. It takes no text and is found faster.
+    public method setNumber(s :: int, number :: int) {
+        this.unname(s)
+        this.writeText(s, s * 2 + 1, "")
+        this.number[s] is number
+        this.enter(s, hashNumber(this.owner[s], number))
+    }
+
+    public method isNamed(s :: int) returns tetra {
+        return this.number[s] != NONE or this.text.size(s * 2 + 1) > 0
+    }
+
+    # The id as people read it.
+    public method label(s :: int) returns string {
+        return if this.number[s] == NONE then this.id(s) else "{this.number[s]}"
+    }
+
+    method unname(s :: int) {
+        if this.isNamed(s) then this.unlinkId(s)
+        this.number[s] is NONE
+    }
+
+    method enter(s :: int, hash :: int) {
+        this.id_hash[s] is hash
         this.ids += 1
         if this.ids > @length(this.buckets) then this.growBuckets()
         else this.linkId(s)
+    }
+
+    # The owner's node with this number, or NONE.
+    public method findNumber(owner :: int, number :: int) returns int {
+        if number < 0 or @length(this.buckets) == 0 then return NONE
+        var s is this.buckets[hashNumber(owner, number) % @length(this.buckets)]
+        while s != NONE {
+            if this.number[s] == number and this.owner[s] == owner then return s
+            s is this.id_next[s]
+        }
+        return NONE
     }
 
     # The owner's node with this id, or NONE. Ids are unique per owner only.
@@ -692,7 +733,7 @@ public struct Scene {
             this.buckets[b] is NONE
         }
         for s while s < @length(this.kind) do s += 1 {
-            if this.text.size(s * 2 + 1) > 0 then this.linkId(s)
+            if this.isNamed(s) then this.linkId(s)
         }
     }
 
@@ -883,6 +924,11 @@ public function rgba(r :: int, g :: int, b :: int, a :: int) returns int {
 # Whether a number from outside may enter the scene. NaN may not.
 public function inRange(v :: float) returns tetra {
     return v >= -LIMIT and v <= LIMIT
+}
+
+# Below 2 to the 47th for any owner and number, so it cannot overflow.
+function hashNumber(owner :: int, number :: int) returns int {
+    return (number * 48271 + owner % 65536 * 69621) % 2147483647
 }
 
 function hashId(owner :: int, id :: string) returns int {

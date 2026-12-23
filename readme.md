@@ -110,6 +110,9 @@ root {
 }
 ```
 
+An id is a text or a whole number: `id 17` is found faster than `id title`, and is a
+different id from `id "17"`.
+
 | Property | On | Value |
 | --- | --- | --- |
 | `id` | all | a name or string, unique within its app |

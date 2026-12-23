@@ -79,7 +79,9 @@ class App:
 
 
 def op(code, node, tail=b""):
-    return struct.pack("<i", code) + text(node) + tail
+    """An op on a node named by a text, or by a number."""
+    name = struct.pack("<i", node) if isinstance(node, int) else struct.pack("<i", -1) + text(node)
+    return struct.pack("<i", code) + name + tail
 
 
 def set_text(node, s): return op(1, node, text(s))
@@ -167,15 +169,20 @@ def drawing(w):
     expect("a batch shows", [look(0, body="changed").replace("(150, 50)", "(20, 40)")])
     a.batch(2, set_text("t", "changed"))
     assert a.result(2) == [], "a batch that changes nothing is reported too"
+    c = App()
+    c.send(OPEN, text('app { id 1 size (200, 100) nodes [ text { id 5 body "x" } ] }'))
+    c.batch(1, set_text(5, "numbered"), set_text(6, "x"), set_text("5", "x"))
+    assert c.result(1) == ["op 1 on 6: no such node", "op 2 on '5': no such node"]
+    c.s.close()
     b = App().open(90, "second")
-    both = [look(0, body="changed").replace("(150, 50)", "(20, 40)"), look(1, 90, "second")]
+    both = [look(0, body="changed").replace("(150, 50)", "(20, 40)"), look(2, 90, "second")]
     expect("two apps", both)
 
     why = b.batch(3, set_text("nobody", "x"), set_position("a", 0, 0), set_property("a", "position", "(0, 0)"),
                   set_property("a", "z", "9"), set_property("a", "clip", "false"), op(10, "a"),
                   set_text("t", "third")) or b.result(3)
     assert len(why) == 6, why
-    both[1] = look(1, 90, "third")
+    both[1] = look(2, 90, "third")
     expect("bad ops are skipped, the rest apply", both)
 
     # Resizing, and loading the desktop again, keep the apps.
@@ -208,7 +215,7 @@ def drawing(w):
     expect("apps after loading the desktop again", both)
     b.batch(4, set_text("t", "after"))
     assert b.result(4) == []
-    both[1] = look(1, 90, "after")
+    both[1] = look(2, 90, "after")
     expect("changes after loading again", both)
 
     a.s.close()
@@ -219,7 +226,7 @@ def drawing(w):
 
     p = subprocess.Popen([DEMO], env=dict(ENV, SWEN_SOCKET=w.path))
     time.sleep(1.5)
-    assert grab().getpixel((250, 130)) != (44, 58, 72), "the demo shows"
+    assert grab().getpixel((250, 180)) != (44, 58, 72), "the demo shows"
     p.kill()
     p.wait()
     expect("an app that was killed", [])

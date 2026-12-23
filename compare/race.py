@@ -56,8 +56,8 @@ def markup(path, count):
     with open(path, "w") as f:
         f.write("app { id a size (1280, 720) background (40, 50, 60, 255) nodes [ container { id g nodes [\n")
         for i in range(count):
-            f.write(f"rect {{ id b{i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({i % 16 * 12}, 90, 120, 255) "
-                    f'nodes [ text {{ id t{i} position (0, 5) text_size 12 color (255, 255, 255, 255) body "n {i}" }} ] }}\n')
+            f.write(f"rect {{ id {i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({i % 16 * 12}, 90, 120, 255) "
+                    f'nodes [ text {{ id {100000 + i} position (0, 5) text_size 12 color (255, 255, 255, 255) body "n {i}" }} ] }}\n')
         f.write('] } rect { id d size (60, 24) background (220, 160, 40, 255) nodes [ text { position (0, 5) text_size 12 color (255, 255, 255, 255) body "drag" } ] } ] }')
 
 
