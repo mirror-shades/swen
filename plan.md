@@ -12,8 +12,6 @@
 
 **Known gaps**
 
-- Every change lays out the whole scene again, which starts to matter at several
-  thousand nodes.
 - When the text pool fills up, all live text is copied at once: with 4 MB of it,
   one change in several hundred thousand took 140 ms. A text limit per app would
   bound this.
@@ -34,6 +32,9 @@
 
 ## Next: apps
 
+[protocol.md](./protocol.md) is the draft plan for how apps connect.
+
+- [ ] Keep the scene when the window is resized; today that reloads the document.
 - [ ] A socket protocol: patches in, events out. A batch is parsed and applied inside
       one event's block, so a client cannot make the compositor's memory grow.
 - [ ] Limits per app on nodes, text and batch size.
