@@ -179,9 +179,15 @@ what is left does not depend on the number of boxes (step 6).
       GPU. An earlier trial was slow because SDL marks the whole window as changed after every
       frame.
 - [x] **Device scale.** Drawn for the screen's scale, whole or not, and sharp.
-- [ ] **Large changes on Wayland.** At scale 2 they take a third to two thirds more than through
-      SDL, most of it in Hyprland, which takes in 14 MB a frame. It takes half to three
-      quarters of that for Qt, so first find out what differs.
+- [x] **Copy only what a page missed.** While something scrolled, the next page first got the
+      whole last picture, 13 MB, to be painted over at once. Now it gets the few lines that
+      differ: a scroll at scale 2 takes 34 ms in place of 41 at 1.1 GHz.
+- [ ] **Let the GPU read the page where it is** (`udmabuf`). Of those 34 ms Hyprland takes 13 to
+      copy the picture for the GPU. *Tried in a copy, same measure:* a scroll takes 15 ms, every
+      color 15 in place of 33, one word 3.2 in place of 3.4, and the GPU 5 ms in place of 13 for
+      a scroll. Through SDL it was 24 and 25. The pictures were the same at two sizes. Still to
+      do: widths that are no multiple of 64 pixels, going back to shared memory if the server or
+      the kernel refuses, and a look at whether pictures tear while they move.
 - [ ] **Make the way from an app shorter.** One word takes Swen 28 us by itself and 58 from an
       app, both processes counted, against 35 in Qt Widgets. The 30 between are messages and
       two processes waking each other. *Not tried.*

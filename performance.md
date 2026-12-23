@@ -84,7 +84,8 @@ power, so compare within the table only;** at full speed all of it is several ti
 - **For large changes** it takes about a third less than Qt, but **a third to two thirds more
   than through SDL**: Hyprland has to take in 14 MB for each frame, where SDL hands over a
   picture that is on the GPU already. For Qt, which shares memory too, Hyprland takes less
-  than for Swen. Why is not known.
+  than for Swen; held to the 18 frames a second that Qt made, Swen came close to it.
+  [Two ways to make it cheaper](./efficiency.md#6-the-way-to-the-screen) came after this table.
 
 With 1280x720 pixels for both (`QT_SCALE_FACTOR=0.5`), at full speed, the same day:
 

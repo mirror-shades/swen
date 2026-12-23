@@ -464,10 +464,19 @@ fn pageFree() void {
     pageTurn(next);
 }
 
+/// Copies an area but for what of it is about to be painted. While something scrolls
+/// two frames differ by a few lines, and only those are copied.
 fn pageCopy(to: *Page, from: *Page, a: Area) void {
+    const gone = a.meet(painted);
+    if (gone.empty()) return pageCopyAll(to, from, a);
+    pageCopyAll(to, from, .{ .x0 = a.x0, .y0 = a.y0, .x1 = a.x1, .y1 = gone.y0 });
+    pageCopyAll(to, from, .{ .x0 = a.x0, .y0 = gone.y1, .x1 = a.x1, .y1 = a.y1 });
+    pageCopyAll(to, from, .{ .x0 = a.x0, .y0 = gone.y0, .x1 = gone.x0, .y1 = gone.y1 });
+    pageCopyAll(to, from, .{ .x0 = gone.x1, .y0 = gone.y0, .x1 = a.x1, .y1 = gone.y1 });
+}
+
+fn pageCopyAll(to: *Page, from: *Page, a: Area) void {
     if (a.empty()) return;
-    const inside = a.meet(painted);
-    if (std.meta.eql(inside, a)) return;
     const pitch = @as(usize, @intCast(to.w)) * 4;
     const n: usize = @intCast((a.x1 - a.x0) * 4);
     var at = @as(usize, @intCast(a.y0)) * pitch + @as(usize, @intCast(a.x0)) * 4;
