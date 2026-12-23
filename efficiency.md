@@ -2,8 +2,8 @@
 
 Being ahead of Qt is not the measure any more. This compares Swen with the least that the
 same work can cost, and plans the way there. Everything here was measured on 2026-12-23,
-most of it with trials in a copy of Swen. **Step 1 is built since;** "today" below is from
-before it.
+most of it with trials in a copy of Swen. **Steps 1 and 2 are built since;** "today" below
+is from before them.
 
 ## How far off Swen is
 
@@ -71,23 +71,55 @@ other work going on:
 
 ### 2. Draw boxes, corners and letters without Cairo
 
-*Trial:* 400 lines in `host.zig`. The pictures of all nine race cases are the same as Cairo's
-in every pixel, and the random repaint tests pass.
+Built. Thousand instructions for one change with 500 boxes, X server left out, before and
+after this step:
 
-- [ ] **Draw straight into the window's memory.** Swen draws on a canvas of its own and SDL
-      copies it, pixel by pixel: 16-24% of every large change, and 3.7 MB.
-- [ ] **Fill plain boxes directly**, and leave out the black clear when an opaque box covers it.
-- [ ] **Keep the corners.** The edge of a rounded box depends only on its radius, so Cairo
+| | Before | Now | |
+| --- | --- | --- | --- |
+| One word | 92 | 64 | -30% |
+| Dragged | 164 | 86 | -48% |
+| Scrolled, all drawn again | 16,890 | 9,016 | -47% |
+| 20 rows replaced | 3,116 | 2,735 | -12% |
+| Every word | 25,771 | 15,192 | -41% |
+| Every color | 17,141 | 9,570 | -44% |
+| **Every color, rounded** | 50,918 | 11,403 | **-78%** |
+| Every color, half transparent | 21,126 | 13,471 | -36% |
+| Pile of 100 large see-through boxes | 111,931 | 115,251 | +3% |
+| 20 boxes far apart | 1,419 | 808 | -43% |
+| Every word, under something opaque | 8,465 | 5,594 | -34% |
+| 40 lines of 140 letters | 18,004 | 13,061 | -27% |
+| Everything hidden, and shown again | 9,145 | 5,386 | -41% |
+| Everything fades | 27,090 | 19,141 | -29% |
+
+In time, large changes take about half of what they did, and a full repaint of 1,000 rounded
+boxes 1.4 ms in place of 9.4, or in rounded clips 2.1 in place of 14.1
+([performance.md](./performance.md)).
+
+- [x] **Draw straight into the window's memory.** Swen drew on a canvas of its own and SDL
+      copied it. SDL takes that memory away when the window changes, so Swen asks before
+      every frame, and opens a new canvas and draws all of it if it is gone. A window that
+      is not as large as the desktop still gets the copy.
+- [x] **Fill plain boxes directly**, and leave out the black clear when an opaque box covers it.
+- [x] **Keep the corners.** The edge of a rounded box depends only on its radius, so Cairo
       draws it once and it is used for every box.
-- [ ] **Keep the letters.** The same for each ASCII letter of a font and size. This also
-      measures text by adding up widths.
-- [ ] **Rounded clips** by the same means: keep the pixels under the four corners, draw the
-      contents, and blend the corners back. No layer, and no path as a clip. *Not tried.*
+- [x] **Keep the letters.** The same for each ASCII letter of a font and size. This also
+      measures text by adding up widths. At most 2 MB, and fonts up to 72 pixels.
+- [x] **Clips without Cairo**, more than was planned: rounded, turned and between pixels. Keep
+      the pixels under the edge, draw the contents, and mix the edge back. So what is inside a
+      clip or a fading group is drawn directly as well.
 
-Cairo stays for what is turned, scaled, between two pixels or not ASCII. Both draw on one
-canvas, and that is where the mistakes were. The trial had two that all nine race pictures
-missed and the random tests found: a clear left out under a clip, and Cairo taking a canvas
-for empty that had been drawn on.
+Cairo stays for what is turned, scaled, between two pixels or not ASCII.
+
+**It looks the same, with two exceptions.** Random scenes were drawn by Swen before and
+after. Without clips all but a few pixels are within 4 levels of 255. The exceptions:
+
+- Where a clip's edge cuts several boxes, the edge is now mixed once and not for every box,
+  so what lies below shines through less. Cairo also ignored such an edge for text.
+- Where two letters touch, Cairo adds up their edges and Swen puts one over the other. That
+  is up to 13 levels in a pixel or two.
+
+**Limits against apps.** Clips and layers inside each other could take any amount of memory.
+Now they hold 8 times the canvas, and beyond that only lose their edge or their fading.
 
 ### 3. Read markup without making strings
 

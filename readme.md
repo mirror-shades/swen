@@ -43,7 +43,7 @@ bin/swen check root.swen
 
 ```
  .swen ──markup──┐
-                 ├──> Scene ──changes──> Layout ──damage──> paint ──> Cairo ──> SDL
+                 ├──> Scene ──changes──> Layout ──damage──> paint ──> pixels ──> SDL
  patches ────────┘   (retained)         (retained)
 ```
 
@@ -60,7 +60,7 @@ bin/swen check root.swen
 | `src/protocol.doxa`, `src/wire.zig` | What messages say; sockets and buffers |
 | `src/demo.doxa`, `src/launcher.doxa` | Apps in their own process |
 | `src/main.doxa` | Command line and event loop |
-| `src/host.zig` | Cairo and SDL. Doxa reaches C through Zig, so this file and `wire.zig` are Zig |
+| `src/host.zig` | Drawing, with Cairo for what is turned or not ASCII, and SDL. Doxa reaches C through Zig, so this file and `wire.zig` are Zig |
 
 ## Built around arenas
 

@@ -180,6 +180,7 @@ struct Session {
 }
 
 function runWindow(path :: string, o :: Options) {
+    wire.holdSignals()
     if not host.displayOpen() then fail("cannot open a display: {host.displayError()}")
     const width is if o.width > 0 then o.width else host.displayWidth()
     const height is if o.height > 0 then o.height else host.displayHeight()
@@ -234,6 +235,11 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
     # gone before the next, and with nothing to do it sleeps.
     do {
         const event is host.takeEvent()
+        # The canvas is the window's own memory, and a window that changes gets new.
+        if not host.canvasKept() then {
+            openCanvas(session.w, session.h)
+            scene.touch(root)
+        }
         input.review(^scene, root)
         if scene.dirty then input.frameApp(^scene, root)
         # Milliseconds until a frame may be drawn, if one is needed.

@@ -24,6 +24,7 @@ another, and gets nothing it has not asked for with `events`.
 | Pretend to have, or not to have, the keyboard | Swen draws a frame around the app that has it, outside of the app and above all others | `jacking` |
 | Keep the user in | Control+alt with any key is Swen's and never reaches an app: escape takes the keyboard away, tab passes it on, q quits | `spying` |
 | Fill Swen's memory by not reading | Movement and scrolling are left out for an app that is behind; with 1 MB of keys unread it is cut off | `deaf` |
+| Fill Swen's memory with clips and fading groups inside each other, or crash it with odd sizes | Together they hold 8 times the canvas at most; beyond that only an edge or a fading is lost | unit test `paint` |
 | Overload Swen or others with a fast mouse | At most one movement for each frame | `input_` |
 | Write to the user's terminal through an id | Swen prints nothing that comes from an app | |
 

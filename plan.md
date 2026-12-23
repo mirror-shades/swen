@@ -15,10 +15,10 @@
 - When the text pool fills up, all live text is copied at once: with 4 MB of it,
   one change in several hundred thousand took 140 ms. An app may have 4 MB and all
   apps 64 MB, so this can still happen.
-- Text is one line in one font, through Cairo's simple text interface: no shaping,
+- Text is one line in one font, with letters from Cairo's simple text interface: no shaping,
   wrapping or font choice.
-- Cairo draws on the CPU. [rendering.md](./rendering.md) is the plan for replacing
-  it. `src/render/skia_shim.cpp`, from the Zig version, is not built.
+- Everything is drawn on the CPU, and what is turned, scaled or not ASCII by Cairo.
+  [rendering.md](./rendering.md) is the plan for replacing it. `src/render/skia_shim.cpp`, from the Zig version, is not built.
 - Apps are not put in a sandbox: [security.md](./security.md).
 - No device scale.
 

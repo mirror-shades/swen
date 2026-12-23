@@ -33,6 +33,9 @@ if wanted("paint") then { paint_test.run(); @print("paint ok\n") }
 each seed in [1, 22, 333, 4444, 55555, 666666] {
     if wanted("repaint-{seed}") or @find(args, "repaint") > 0 then { paint_test.repaint(seed); @print("repaint {seed} ok\n") }
 }
+each seed in [5, 66, 7777] {
+    if wanted("cairo-{seed}") or @find(args, "cairo") > 0 then { paint_test.likeCairo(seed); @print("cairo {seed} ok\n") }
+}
 each seed in [2, 44, 777, 8888] {
     if wanted("moves-{seed}") or @find(args, "moves") > 0 then { paint_test.moves(seed, 250); @print("moves {seed} ok\n") }
 }

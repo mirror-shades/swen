@@ -65,7 +65,10 @@ extern "c" fn accept4(c_int, ?*anyopaque, ?*c_uint, c_int) c_int;
 extern "c" fn getsockopt(c_int, c_int, c_int, *anyopaque, *c_uint) c_int;
 extern "c" fn recv(c_int, [*]u8, usize, c_int) isize;
 extern "c" fn send(c_int, [*]const u8, usize, c_int) isize;
-extern "c" fn poll([*]Wait, c_ulong, c_int) c_int;
+extern "c" fn ppoll([*]Wait, c_ulong, ?*const [2]c_long, ?*const Signals) c_int;
+extern "c" fn sigemptyset(*Signals) c_int;
+extern "c" fn sigaddset(*Signals, c_int) c_int;
+extern "c" fn pthread_sigmask(c_int, *const Signals, ?*Signals) c_int;
 extern "c" fn unlink([*:0]const u8) c_int;
 extern "c" fn chmod([*:0]const u8, c_uint) c_int;
 extern "c" fn close(c_int) c_int;
@@ -246,6 +249,7 @@ pub fn launch(program: []const u8) i64 {
         // Only the program's own child stays, so nobody has to wait for it.
         if (fork() != 0) _exit(0);
         _ = setsid();
+        letSignals();
         const nowhere = open("/dev/null", 0);
         if (nowhere > 0) _ = dup2(nowhere, 0);
         // As fd 3 it stays open in the program, and nothing else of Swen's does.
@@ -276,6 +280,7 @@ pub fn start(program: []const u8) bool {
     if (child == 0) {
         if (fork() != 0) _exit(0);
         _ = setsid();
+        letSignals();
         _ = close_range(3, ~@as(c_uint, 0), 0);
         var args = [_:null]?[*:0]const u8{file};
         _ = execvp(file, &args);
@@ -539,6 +544,42 @@ pub fn takeApplied(i: i64) i64 {
 
 // ---- waiting
 
+/// The C library's sigset_t.
+const Signals = [16]c_ulong;
+const SIG_BLOCK = 0;
+const SIG_SETMASK = 2;
+var stop_signals: Signals = undefined;
+/// What is let through while asleep, once `holdSignals` was called.
+var asleep: Signals = undefined;
+var holding = false;
+
+/// From here on, the signals to stop only come in during `sleep`. One that came just
+/// before it would otherwise be noted after the last look and wake nobody. For the
+/// main thread, before there are others.
+pub fn holdSignals() void {
+    _ = sigemptyset(&stop_signals);
+    _ = sigaddset(&stop_signals, 2);
+    _ = sigaddset(&stop_signals, 15);
+    holding = pthread_sigmask(SIG_BLOCK, &stop_signals, &asleep) == 0;
+}
+
+/// For a program that is about to be started, which would inherit the mask.
+fn letSignals() void {
+    if (holding) _ = pthread_sigmask(SIG_SETMASK, &asleep, null);
+}
+
+/// `poll`, with the signals let in.
+fn pollOpen(w: [*]Wait, n: usize, ms: i64) c_int {
+    const time: [2]c_long = .{ @intCast(@divTrunc(@max(ms, 0), 1000)), @intCast(@rem(@max(ms, 0), 1000) * 1000000) };
+    const got = ppoll(w, n, if (ms < 0) null else &time, if (holding) &asleep else null);
+    // With something to read, it returns without letting any in.
+    if (got > 0 and holding) {
+        letSignals();
+        _ = pthread_sigmask(SIG_BLOCK, &stop_signals, null);
+    }
+    return got;
+}
+
 /// Sleeps until a message can be taken, someone knocks, `display` has something
 /// or `ms` have passed; for good if `ms` is negative. A `display` of -1 is none.
 pub fn sleep(display: i64, ms: i64) void {
@@ -566,7 +607,7 @@ pub fn sleep(display: i64, ms: i64) void {
         who[n] = i;
         n += 1;
     };
-    if (poll(&w, n, @intCast(limit)) <= 0) return;
+    if (pollOpen(&w, n, limit) <= 0) return;
     for (w[0..n], who[0..n]) |x, i| {
         if (x.revents == 0 or i == PEERS) continue;
         if (i == PEERS + 1) {

@@ -56,6 +56,38 @@ order of the three stayed the same for changing one word.
   every change: one word among 100 boxes cost 3.4 + 2.2 ms, against 0.7 + 0.3 for Qt
   in the same run.
 
+## After drawing without Cairo, 2026-12-23
+
+CPU ms per change with 500 boxes, the X server's included, after steps 1 and 2 of
+[efficiency.md](./efficiency.md). *Before* is after step 1. The four took turns on a quiet
+machine; medians of two to four runs, where runs beside other work were left out. So
+**compare within a row, not with the tables below.**
+
+| Change | Before | Swen | as an app | Qt Widgets |
+| --- | --- | --- | --- | --- |
+| One word | 0.06 | **0.04** | 0.06 | 0.05 |
+| One box dragged | 0.05 | **0.03** | 0.06 | 0.08 |
+| Scrolled | 3.7 | **1.8** | 1.9 | 10.5 |
+| 20 boxes replaced | 0.50 | **0.44** | 0.48 | 1.6 |
+| Every visible word | 4.0 | **2.3** | 2.4 | 6.7 |
+| Every color | 4.0 | **2.3** | **2.3** | 9.0 |
+| Every color, rounded | 8.2 | 3.5 | **2.4** | 9.4 |
+| Every color, half transparent | 4.8 | **2.5** | **2.5** | 7.5 |
+| Pile of large see-through boxes | **10.9** | **10.9** | **10.9** | 18.4 |
+| 20 boxes far apart change color | 0.31 | **0.17** | 0.32 | 0.50 |
+| Every word, under something opaque | 0.98 | 0.61 | 0.67 | **0.13** |
+| Everything hidden, and shown again | 4.9 | 2.5 | **2.4** | 11.5 |
+| Everything fades | 7.1 | **4.9** | 5.4 | 11.2 |
+| 40 lines of 140 letters move up | 5.1 | **3.1** | 3.2 | 5.1 |
+| Memory, MB | 15.3 | 12.8 | 17 | 29 |
+
+With 5,000 boxes, scrolling went from 7.2 to 3.9 ms (Qt Widgets 16.7), every color from 6.5 to
+4.8 (9.0) and rounded from 10.0 to 4.0 (12.4). The start is unchanged at 143 ms, and Qt
+Widgets takes 100.
+
+**Qt Widgets is still ahead** in the start with thousands of boxes, and in changes under
+something opaque.
+
 ## Swen and Qt, 2026-12-23
 
 `compare/race.py` on a quiet machine (3-8% busy). CPU time in milliseconds per change, the
@@ -130,8 +162,9 @@ them all, while every Qt program brings its own copy of everything.
 
 ### Where Qt wins
 
-*From before step 1 of [efficiency.md](./efficiency.md), which turned the first around and
-brought the second from 5.5 to 0.86 ms.*
+*From before steps 1 and 2 of [efficiency.md](./efficiency.md). Swen is ahead in the first
+and third [since](#after-drawing-without-cairo-2026-12-23), and the second went from 5.5 to
+0.61 ms.*
 
 - **Changes far apart.** Swen keeps at most 8 damaged rectangles. After that they merge into
   ones that cover the window, and everything is drawn. With the trials of

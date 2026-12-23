@@ -36,6 +36,7 @@ public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :
             }
             paintFrom(^scene, ^layout, ^path, @length(path) - 1, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
         }
+        host.paintEnd()
     }
     return damage
 }

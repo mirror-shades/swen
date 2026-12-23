@@ -159,17 +159,17 @@ def cpu(pid):
 
 class Window:
     """Swen, on a file that holds only a desktop."""
-    def __init__(self):
-        self.file = TMP + "/desk.swen"
+    def __init__(self, desk=None, pause=0.8):
+        self.file = TMP + ("/fixed.swen" if desk else "/desk.swen")
         with open(self.file, "w") as f:
-            f.write(DESK % "")
+            f.write(desk or DESK % "")
         self.p = subprocess.Popen([SWEN, "run", self.file, "--size", "800x600", "--launcher", LAUNCHER], env=ENV, stderr=subprocess.PIPE, text=True)
         line = self.p.stderr.readline()
         while "MESA" in line:
             line = self.p.stderr.readline()
         assert "apps connect at " in line, line
         self.path = line.split(" at ")[1].strip()
-        time.sleep(0.8)
+        time.sleep(pause)
 
     def stop(self):
         self.p.send_signal(signal.SIGTERM)
@@ -506,7 +506,7 @@ def launching(w):
     assert typed(a.heard()) == "a"
     done = TMP + "/done"
     with open(TMP + "/zz-swen-try", "w") as f:
-        f.write(f'#!/bin/sh\nls -l /proc/self/fd > {done}.fds; echo "$SWEN_FD" > {done}\n')
+        f.write(f'#!/bin/sh\nls -l /proc/self/fd > {done}.fds; grep SigBlk /proc/self/status > {done}.held; echo "$SWEN_FD" > {done}\n')
     os.chmod(f.name, 0o755)
     # Without a pause: what is typed before it is there must not go to `a`.
     user.shortcut(" ")
@@ -523,6 +523,7 @@ def launching(w):
         assert time.time() < end, "the program did not start"
         time.sleep(0.05)
     assert open(done).read() == "\n", "the connection is not passed on"
+    assert int(open(done + ".held").read().split()[1], 16) == 0, "it can be stopped as usual"
     assert "socket" not in open(done + ".fds").read(), open(done + ".fds").read()
     time.sleep(0.3)
     a.heard()
@@ -761,7 +762,10 @@ def crowd(w):
     after = memory(w.p.pid)
     print(f"  3000 connections: {before} -> {after} KB")
     assert after < before + 300, "memory grew"
-    assert len(os.listdir(f"/proc/{w.p.pid}/fd")) <= files, "files left open"
+    end = time.time() + 3  # Swen may not have seen the last one go
+    while len(os.listdir(f"/proc/{w.p.pid}/fd")) > files:
+        assert time.time() < end, "files left open"
+        time.sleep(0.05)
     expect("a crowd leaves nothing", [])
 
 
@@ -853,6 +857,80 @@ def cost(w):
         x.s.close()
 
 
+def resizing(w):
+    """Swen draws into the window's own memory, which goes when the window changes."""
+    x, d, win = x11()
+    r = random.Random(7)
+    a = App().open()
+    number = 0
+    for i in range(150):
+        x.XMoveResizeWindow(d, win, 0, 0, r.randint(200, 800), r.randint(200, 600))
+        x.XFlush(d)
+        for _ in range(r.randint(0, 3)):
+            number += 1
+            a.batch(number, set_text("t", f"n {number}"), set_property("r", "background", f"({number % 200}, 9, 9, 255)"))
+            assert a.result(number) == []
+        time.sleep(r.choice([0, 0, 0.002, 0.02]))
+    a.batch(9999, set_text("t", "hello"), set_property("r", "background", "(0, 0, 0, 0)"))
+    assert a.result(9999) == []
+    for size in (640, 480), (800, 600):
+        x.XMoveResizeWindow(d, win, 0, 0, *size)
+        x.XFlush(d)
+        expect("after many sizes", [look(0)], *size)
+    a.s.close()
+    w.p.send_signal(signal.SIGSTOP)  # out of the way
+    x.XUnmapWindow(d, win)
+    x.XFlush(d)
+
+    # A desktop that keeps its size no longer fits, and fits again.
+    global PATH
+    fixed = Window((DESK % "").replace("$screen_width, $screen_height", "800, 600"))
+    try:
+        PATH, before = fixed.path, PATH
+        x, d, win = x11()
+        a = App().open()
+        expect("a desktop with a size", [look(0)])
+        for i, size in enumerate([(500, 300), (800, 600), (640, 500), (800, 600), (800, 600)]):
+            x.XMoveResizeWindow(d, win, 0, 0, *size)
+            x.XFlush(d)
+            if i % 2 == 0:
+                a.batch(i, set_text("t", f"size {i}"))
+                assert a.result(i) == []
+            # The part of a full picture that the window has room for.
+            whole = [look(0, body=f"size {i // 2 * 2}")]
+            with open(TMP + "/part.swen", "w") as f:
+                f.write((DESK % ("app { " + whole[0] + " }")).replace("$screen_width, $screen_height", "800, 600"))
+            subprocess.run([SWEN, "shot", f.name, TMP + "/part.png"], check=True)
+            want = Image.open(TMP + "/part.png").convert("RGB").crop((0, 0, *size))
+            end = time.time() + 3
+            while ImageChops.difference(grab(*size), want).getbbox():
+                assert time.time() < end, f"a window of {size} around a fixed desktop"
+                time.sleep(0.05)
+        a.s.close()
+        assert fixed.stop() == 0
+    finally:
+        PATH = before
+        if fixed.p.poll() is None:
+            fixed.p.kill()
+        w.p.send_signal(signal.SIGCONT)
+
+
+def stopping(w):
+    """A signal to stop is not missed, also when it comes just as Swen falls asleep."""
+    for i in range(20):
+        b = Window(pause=0.15)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(b.path)
+        time.sleep(0.02)
+        s.close()
+        end = time.perf_counter() + i * 1e-5
+        while time.perf_counter() < end:
+            pass
+        assert b.stop() == 0
+    blocked = next(line for line in open(f"/proc/{w.p.pid}/status") if line.startswith("SigBlk"))
+    assert int(blocked.split()[1], 16) & (1 << 14) == 0, "asleep, it hears signals"
+
+
 def names(w):
     """A second Swen takes the next name; one that crashed leaves none behind."""
     assert w.path.endswith("/swen-0"), w.path
@@ -868,7 +946,7 @@ def names(w):
     assert os.stat(w.path).st_mode & 0o777 == 0o600
 
 
-TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, opening, hostile, crowd, greed, fair, cost]
+TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, resizing, opening, hostile, crowd, greed, fair, cost, stopping]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
     server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],

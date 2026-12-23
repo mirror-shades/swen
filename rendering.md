@@ -8,9 +8,9 @@ A **strip** is a run of pixels four high and any width that holds the edge of a
 shape. Only edges store coverage. Solid insides are plain rectangles, and empty
 areas cost nothing.
 
-**Newer measurements change the order.** Rounded boxes and text get faster by keeping what
-was drawn, without strips, which are now only meant for `path` nodes.
-[efficiency.md](./efficiency.md) has the figures and comes first.
+**Newer measurements change the order.** Boxes, rounded corners, clips and ASCII text on
+whole pixels are drawn without Cairo since, by keeping what was drawn and not with strips.
+Strips are now only meant for `path` nodes. [efficiency.md](./efficiency.md) has the figures.
 
 ## Where the time goes
 

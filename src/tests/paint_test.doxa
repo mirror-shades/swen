@@ -163,6 +163,7 @@ function words(from_x :: float, y :: float) {
     host.paintBegin(from_x, 0.0, 160.0, 120.0, true)
     host.setMatrix(1.0, 0.0, 0.0, 1.0, 40.25, y)
     host.drawText("gy 858", 16.0, 4294967295, 1.0)
+    host.paintEnd()
 }
 
 # Repainting any part of a text leaves it as it was, wherever it sits.
@@ -177,6 +178,37 @@ function partOfText() {
             }
         }
     }
+}
+
+# What is drawn without Cairo looks as if Cairo had drawn it. Where letters touch or
+# a clip's edge cuts several boxes the two mix differently, so a few pixels may be
+# further apart.
+public function likeCairo(first_seed :: int) {
+    var seed is first_seed
+    var s is Scene.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    for i while i < 150 do i += 1 {
+        mutate(^s, ^seed, doc.desktop)
+        const n is pick(^seed, s.slots())
+        if s.kind[n] != .Free and s.parent[n] != NONE and n != doc.desktop then s.setPosition(n, @float(pick(^seed, 120)), @float(pick(^seed, 90)))
+        if i % 10 == 9 then {
+            var pictures :: int[][] is []
+            each only in [false, true] {
+                host.drawWithCairo(only)
+                @assert(host.canvasOpen(W, H), "canvas")
+                var layout is Layout.new()
+                paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+                @push(pictures, snapshot())
+            }
+            host.drawWithCairo(false)
+            var apart is 0
+            for p while p < W * H do p += 1 {
+                if not alike(pictures[0][p], pictures[1][p]) then apart += 1
+            }
+            @assert(apart < 100, "seed {first_seed} step {i}: {apart} pixels differ from Cairo's")
+        }
+    }
+    @assert(host.canvasOk(), "cairo reported an error")
 }
 
 # What lies under an opaque box is not painted again, and what is on top is.
@@ -243,7 +275,55 @@ function scattered() {
     }
 }
 
+# Sizes that nobody would choose, and more layers inside each other than there is
+# room for.
+function odd() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) \} \}", W, H)
+    @assert(host.canvasOpen(W, H), "canvas")
+    each size in [0.0, 0.001, 0.4, 1.0, 25.0, 129.0, 5000000.0, 1000000000000.0] {
+        each radius in [0.0, 0.0001, 0.3, 12.5, 64.0, 65.0, 1000000000.0] {
+            for turn while turn < 2 do turn += 1 {
+                const box is s.create(.Rect, 0)
+                s.setSize(box, if turn == 0 then size else 30.0, if turn == 0 then 30.0 else size)
+                s.setPosition(box, 5.0, if size > 1000.0 then -100000.0 else 5.0)
+                s.setRadius(box, radius)
+                s.setClip(box, true)
+                s.setFill(box, rgba(9, 200, 9, 200))
+                const inner is s.create(.Rect, 0)
+                s.setSize(inner, 200.0, 200.0)
+                s.setFill(inner, rgba(200, 9, 9, 100))
+                s.insert(box, inner, -1)
+                s.insert(doc.desktop, box, -1)
+                paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+                s.remove(box)
+            }
+        }
+    }
+    var under is doc.desktop
+    for i while i < 100 do i += 1 {
+        const next is s.create(.Rect, 0)
+        s.setSize(next, 160.0, 120.0)
+        s.setRadius(next, 80.5)
+        s.setClip(next, true)
+        s.setOpacity(next, 0.9)
+        s.insert(under, next, -1)
+        under is next
+    }
+    const last is s.create(.Rect, 0)
+    s.setSize(last, 160.0, 120.0)
+    s.setFill(last, rgba(255, 0, 0, 255))
+    s.insert(under, last, -1)
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    @assert(red(host.pixel(80, 60)) > 0, "still drawn")
+    s.remove(s.first[doc.desktop])
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    @assert(host.pixel(80, 60) == 4278190335 and host.canvasOk(), "the background again")
+}
+
 public function run() {
+    odd()
     covered()
     scattered()
     @assert(host.canvasOpen(W, H), "canvas")
