@@ -1,7 +1,6 @@
 # An app in its own process: it counts the seconds it has been running. It links
 # no graphics library; all it does is send markup, then a word a second.
 
-module patch from "./patch.doxa"
 module protocol from "./protocol.doxa"
 module wire from "./wire.zig"
 import io, time from @std()
@@ -15,7 +14,7 @@ const LOOKS is "app \{
     radius 16
     nodes [
         text \{ id title position (18, 14) text_size 14 color (150, 160, 180, 255) body \"running for\" \}
-        text \{ id seconds position (18, 40) text_size 36 color (255, 255, 255, 255) body \"0 s\" \}
+        text \{ id 1 position (18, 40) text_size 36 color (255, 255, 255, 255) body \"0 s\" \}
     ]
 \}"
 
@@ -44,7 +43,9 @@ function main() {
         const ms is (time.monotonic() - began) // 1000000
         if ms // 1000 > second then {
             second is ms // 1000
-            protocol.sendBatch(SWEN, second, [patch.setText("seconds", "{second} s")])
+            protocol.startBatch(SWEN, second)
+            protocol.setText(1, "{second} s")
+            wire.finish()
         }
         if kind == 0 then wire.sleep(-1, 1000 - ms % 1000)
     }

@@ -66,7 +66,7 @@ comparison has to count the compositor too.
 | --- | --- |
 | `Hello` | Protocol version and the app's name |
 | `Open` | The app's first markup |
-| `Batch` | A number, then patch ops, which appear together |
+| `Batch` | A number, then patch ops to the end of the message, which appear together |
 | `Close` | The app is leaving |
 
 | From Swen | |
@@ -87,7 +87,7 @@ comparison has to count the compositor too.
 | What | Where it lives |
 | --- | --- |
 | Bytes being received or sent | Fixed buffers in `host.zig`, one pair per app |
-| A decoded batch | The event's block, gone at its `}` |
+| A batch | Nowhere: each op is applied as it is read. If the message turns out malformed, the app is dropped with all its nodes |
 | Which apps are connected | A fixed table in `wire.zig` |
 | An app's nodes | The scene |
 

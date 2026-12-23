@@ -30,7 +30,7 @@ struct Box : QWidget {
     // Says when it covers everything behind it, so that need not be painted.
     void opaque() { setAttribute(Qt::WA_OpaquePaintEvent, radius == 0 && color.alpha() == 255); }
     void setColor(QColor c) { if (c.alpha() != color.alpha()) { color = c; opaque(); } color = c; if (each) update(); }
-    void setRadius(int r) { radius = r; opaque(); update(); }
+    void setRadius(int r) { radius = r; opaque(); if (each) update(); }
     void setText(QString t) { text = t; if (each) update(); }
     // Many at once: one repaint of the whole grid, or each its own.
     static inline bool each = true;
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
         bool many = name == "words" || name == "colours" || name == "round" || name == "clear" || name == "pile";
         Box::each = !many || qEnvironmentVariableIsSet("EACH");
         grid.move(0, 1); grid.move(0, 0); dragged.move(0, 0); settle();
-        if (name == "round" || name == "clear") { for (auto *b : boxes) b->setRadius(name == "round" ? 8 : 0); settle(); }
+        if (name == "round" || name == "clear") { for (auto *b : boxes) b->setRadius(name == "round" ? 8 : 0); grid.update(); settle(); }
         if (name == "pile") { for (int i = 0; i < 100; i++) { boxes[i]->setColor(colorOf(i, 0, 128)); boxes[i]->resize(640, 360); } settle(); }
         QThread::msleep(150);
         printf("start %s\n", argv[a]); fflush(stdout);

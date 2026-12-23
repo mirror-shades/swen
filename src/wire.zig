@@ -37,6 +37,7 @@ const Peer = struct {
 };
 
 var peers = [_]Peer{.{}} ** PEERS;
+var loop = Peer{};
 var listener: c_int = -1;
 var knocking = false;
 /// Owners are never used twice, so nothing left of one app can pass to another.
@@ -327,6 +328,11 @@ pub fn spoiled() bool {
     return bad;
 }
 
+/// Gives up on the message: what it says makes no sense.
+pub fn spoil() void {
+    bad = true;
+}
+
 // ---- sending
 
 /// Starts a message to a peer; put what it holds, then `finish`.
@@ -340,6 +346,24 @@ pub fn begin(i: i64, kind: i64) void {
     write_start = p.waiting;
     put(&[_]u8{0} ** 4);
     putInt(kind);
+}
+
+/// Starts a message to this same program, for trying ops without a connection.
+/// Between `begin` and `finish` for others, `compose` and `reread` stand here.
+pub fn compose() bool {
+    if (loop.out.len == 0) loop.out = std.heap.page_allocator.alloc(u8, 16 * LARGEST) catch return false;
+    loop.waiting = 0;
+    loop.broken = false;
+    writing = &loop;
+    return true;
+}
+
+/// Makes what was composed the message being read. False if it was too long.
+pub fn reread() bool {
+    writing = null;
+    reading = loop.out[0..loop.waiting];
+    bad = false;
+    return !loop.broken;
 }
 
 fn put(bytes: []const u8) void {

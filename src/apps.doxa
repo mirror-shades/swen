@@ -5,7 +5,6 @@
 # loaded again without telling anyone.
 
 module markup from "./markup.doxa"
-module patch from "./patch.doxa"
 module protocol from "./protocol.doxa"
 module wire from "./wire.zig"
 import Scene, NONE, APP_NODES, APP_TEXT from "./scene.doxa"
@@ -84,9 +83,9 @@ function handle(^scene :: Scene, root :: int, peer :: int, kind :: int) returns 
     }
     if kind == protocol.BATCH then {
         const number is wire.takeInt()
-        const batch is protocol.takeBatch()
-        if not wire.takenWhole() or number < 0 then return false
-        const errors is patch.apply(^scene, owner, batch)
+        if wire.spoiled() or number < 0 then return false
+        const errors is protocol.applyBatch(^scene, owner)
+        if not wire.takenWhole() then return false
         each error at i in errors {
             if i < MAX_REPORTS then reject(peer, number, error)
         }

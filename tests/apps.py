@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SWEN, DEMO = ROOT + "/bin/swen", ROOT + "/bin/swen-demo"
 HELLO, OPEN, BATCH, CLOSE = 1, 2, 3, 4
 WELCOME, REJECTED, SHOWN = 101, 102, 103
+VERSION = 2
 NODES, TEXT = 20000, 4 * 1024 * 1024
 DESK = "root { system { %s } desktop { size ($screen_width, $screen_height) background (44, 58, 72, 255) } }"
 LOOK = 'id a size (200, 100) %s background (%d, 90, 60, 255) nodes [ text { id t position (10, 10) body "%s" } rect { id r position (150, 50) size (100, 100) } ]'
@@ -27,8 +28,8 @@ class App:
         self.s.connect(PATH)
         self.s.settimeout(5)
         if hello:
-            self.send(HELLO, struct.pack("<i", 1) + text("test"))
-            assert self.read() == (WELCOME, struct.pack("<iiiii", 1, 800, 600, NODES, TEXT))
+            self.send(HELLO, struct.pack("<i", VERSION) + text("test"))
+            assert self.read() == (WELCOME, struct.pack("<iiiii", VERSION, 800, 600, NODES, TEXT))
 
     def send(self, kind, body=b""):
         self.s.sendall(struct.pack("<II", len(body), kind) + body)
@@ -57,7 +58,7 @@ class App:
         return self
 
     def batch(self, number, *ops):
-        self.send(BATCH, struct.pack("<ii", number, len(ops)) + b"".join(ops))
+        self.send(BATCH, struct.pack("<i", number) + b"".join(ops))
 
     def result(self, number):
         """The complaints about a batch, once it is on the screen."""
@@ -264,7 +265,11 @@ def hostile(w):
            head(12, BATCH) + struct.pack("<iii", 1, 1, 99), head(12, BATCH) + struct.pack("<iii", 1, 2**31 - 1, 1),
            head(8, BATCH) + struct.pack("<ii", 1, -1) + b"", head(9, BATCH) + struct.pack("<ii", 1, 0) + b"x",
            head(8, BATCH) + struct.pack("<ii", -5, 0), head(8, OPEN) + struct.pack("<I", 2**32 - 1) + b"abcd",
-           head(8, HELLO) + struct.pack("<iI", 2, 0)]
+           head(8, HELLO) + struct.pack("<iI", VERSION - 1, 0), head(8, HELLO) + struct.pack("<iI", VERSION + 1, 0)]
+    # A good op, then something that is not one.
+    for tail in (b"x", b"\0" * 4, struct.pack("<i", 12), struct.pack("<iii", 2, 5, 0)[:-1]):
+        body = struct.pack("<i", 1) + set_text("t", "abc") + tail
+        bad.append(head(len(body), BATCH) + body)
     bad += [head(n, seed.choice([1, 2, 3])) + seed.randbytes(n) for n in (seed.randrange(1, 300) for _ in range(300))]
     ended = 0
     for m in bad:
@@ -276,7 +281,7 @@ def hostile(w):
     # Valid ops with random bits flipped, from an app with nodes of its own.
     for i in range(300):
         a = App().open()
-        body = bytearray(struct.pack("<ii", 1, 4) + set_text("t", "abc") + set_position("r", 5, 5)
+        body = bytearray(struct.pack("<i", 1) + set_text("t", "abc") + set_position("r", 5, 5)
                          + insert("a", 0, "rect { size (5, 5) }") + op(11, "a", text("text { id t }")))
         for _ in range(seed.randrange(1, 4)):
             body[seed.randrange(len(body))] ^= 1 << seed.randrange(8)

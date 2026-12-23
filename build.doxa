@@ -34,6 +34,9 @@ if what == "apps" then {
 const name is if what == "swen" then "swen" else "swen-{what}"
 const source is if what == "swen" then "src/main.doxa" else "src/{what}.doxa"
 var exe is build.Executable.new(name, source, "bin/{name}")
+# A scene is some 50 arrays that grow together and live as long as Swen: from this
+# size on, they leave no old buffers behind (memory.md).
+exe.large_array_kib is 128
 exe.include(cairoDir("includedir"))
 exe.libdir(cairoDir("libdir"))
 if what != "demo" then exe.link(["cairo", "SDL2", "X11", "wayland-client"])

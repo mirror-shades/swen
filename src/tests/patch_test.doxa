@@ -1,5 +1,7 @@
 module markup from "../markup.doxa"
 module patch from "../patch.doxa"
+module protocol from "../protocol.doxa"
+module wire from "../wire.zig"
 import Scene, NONE, GUEST, APP_NODES, APP_TEXT from "../scene.doxa"
 
 const SOURCE is "root \{
@@ -63,6 +65,72 @@ function tell(^s :: Scene, owner :: int, p :: patch.Patch, wanted :: string) {
         @assert(s.nodesOf(owner) == before, "a refused op left nodes: {wanted}")
     }
     expectUsage(^s, owner, "after {wanted}")
+}
+
+# A batch does the same as a message as it does applied directly: the same nodes,
+# the same complaints.
+public function sent() {
+    var direct is Scene.new()
+    var through is Scene.new()
+    const page is "root \{ system \{ app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"a\" \} rect \{ id r size (1, 1) \} transform \{ id 4 \} container \{ id 5 nodes [ rect \{ id 6 size (1, 1) \} rect \{ id 7 size (1, 1) \} ] \} ] \} \} desktop \{ size (9, 9) \} \}"
+    const one is markup.load(^direct, page, 9, 9)
+    const two is markup.load(^through, page, 9, 9)
+    @assert(one.error == "" and two.error == "", one.error)
+    const batch is [
+        patch.byNumber(2, patch.setText("", "b\"\\ é")), patch.setBackground("r", 4294967295), patch.byNumber(2, patch.setForeground("", 77)),
+        patch.setPosition("r", 1.5, -2.25), patch.setSize("r", 3.0, 4.0), patch.byNumber(4, patch.setTransform("", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+        patch.byNumber(7, patch.setVisibility("", false)), patch.setProperty("r", "radius", "2"), patch.byNumber(5, patch.insertChild("", 0, "rect \{ id 8 size (1, 1) \}")),
+        patch.byNumber(6, patch.removeNode("")), patch.byNumber(99, patch.setText("", "x")), patch.setBackground("gone", 1), patch.setSize("r", -1.0, 1.0),
+        patch.setProperty("r", "nonsense", "2"), patch.byNumber(4, patch.replaceChildren("", "text \{ id t body \"in\" \}")),
+    ]
+    const wrong is patch.apply(^direct, 1, batch)
+    @assert(wire.compose(), "compose")
+    for i while i < @length(batch) do i += 1 {
+        protocol.add(batch[i])
+    }
+    @assert(wire.reread(), "reread")
+    const wrong2 is protocol.applyBatch(^through, 1)
+    @assert(wire.takenWhole() and @length(wrong) == 4 and "{wrong}" == "{wrong2}", "{wrong} but {wrong2}")
+    expectAlike(^direct, ^through, "patches")
+
+    # The short ways of writing an op say the same as the patches.
+    const again is [
+        patch.byNumber(2, patch.setText("", "c")), patch.byNumber(8, patch.setBackground("", 4000000000)), patch.byNumber(2, patch.setForeground("", 78)),
+        patch.byNumber(8, patch.setPosition("", 7.5, 8.0)), patch.byNumber(8, patch.setSize("", 2.0, 5.0)), patch.byNumber(7, patch.setVisibility("", true)),
+        patch.byNumber(8, patch.setProperty("", "z", "3")), patch.byNumber(5, patch.insertChild("", 1, "rect \{ id 9 size (1, 1) \}")), patch.byNumber(7, patch.removeNode("")),
+        patch.byNumber(4, patch.replaceChildren("", "rect \{ id 10 size (1, 1) \}")),
+    ]
+    @assert(@length(patch.apply(^direct, 1, again)) == 0, "again")
+    wire.compose()
+    protocol.setText(2, "c")
+    protocol.setBackground(8, 4000000000)
+    protocol.setForeground(2, 78)
+    protocol.setPosition(8, 7.5, 8.0)
+    protocol.setSize(8, 2.0, 5.0)
+    protocol.setVisibility(7, true)
+    protocol.setProperty(8, "z", "3")
+    protocol.insertChild(5, 1, "rect \{ id 9 size (1, 1) \}")
+    protocol.removeNode(7)
+    protocol.replaceChildren(4, "rect \{ id 10 size (1, 1) \}")
+    wire.reread()
+    const wrong3 is protocol.applyBatch(^through, 1)
+    @assert(@length(wrong3) == 0 and wire.takenWhole(), "short: {wrong3}")
+    expectAlike(^direct, ^through, "short")
+}
+
+function expectAlike(^a :: Scene, ^b :: Scene, what :: string) {
+    @assert(a.slots() == b.slots() and a.count() == b.count(), "{what}: other nodes")
+    for n while n < a.slots() do n += 1 {
+        if a.kind[n] != .Free then {
+            const tree is a.parent[n] == b.parent[n] and a.next[n] == b.next[n] and a.label(n) == b.label(n) and a.kind[n] == b.kind[n]
+            const place is a.x[n] == b.x[n] and a.y[n] == b.y[n] and a.w[n] == b.w[n] and a.h[n] == b.h[n] and a.z[n] == b.z[n]
+            const look is a.fill[n] == b.fill[n] and a.ink[n] == b.ink[n] and a.radius[n] == b.radius[n] and a.visible[n] == b.visible[n]
+            @assert(tree and place and look and a.body(n) == b.body(n), "{what}: node {n} differs")
+            for k while k < 6 do k += 1 {
+                @assert(a.matrix[n * 6 + k] == b.matrix[n * 6 + k], "{what}: matrix of {n}")
+            }
+        }
+    }
 }
 
 # Numbers name nodes as texts do, apart from them, through every way a node can go.

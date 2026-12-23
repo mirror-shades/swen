@@ -1,19 +1,20 @@
 # What the messages between Swen and an app say (protocol.md). Both ends use
 # this file, so an op is written and read side by side.
 #
-# A decoded batch is an ordinary value: it lives in the block of the event that
-# brought it. wire.zig does the bytes.
+# Neither end puts a batch together in memory: an app writes each op straight
+# into the message, and Swen applies each as it reads it. wire.zig does the bytes.
 
+module patch from "./patch.doxa"
 module wire from "./wire.zig"
 import Patch, Op from "./patch.doxa"
-import NONE from "./scene.doxa"
+import Scene, NONE from "./scene.doxa"
 
-public const VERSION is 1
+public const VERSION is 2
 
 # From an app.
 public const HELLO is 1   # version, name
 public const OPEN is 2    # markup of one app
-public const BATCH is 3   # number, count, ops
+public const BATCH is 3   # number, ops to the end
 public const CLOSE is 4
 
 # From Swen.
@@ -41,41 +42,114 @@ function hasValue(op :: Op) returns tetra {
     return op == .SetBackground or op == .SetForeground or op == .SetVisibility or op == .InsertChild
 }
 
-public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
+# ---- an app's side: `startBatch`, any number of ops, `wire.finish()`
+
+public function startBatch(peer :: int, number :: int) {
     wire.begin(peer, BATCH)
     wire.putInt(number)
-    wire.putInt(@length(batch))
-    each p in batch {
-        each op at i in OPS {
-            if op == p.op then wire.putInt(i + 1)
-        }
-        # A number for an id, or -1 and then its text.
-        wire.putInt(p.number)
-        if p.number < 0 then wire.putText(p.node)
-        if p.op == .SetProperty then wire.putText(p.key)
-        if hasText(p.op) then wire.putText(p.text)
-        if hasValue(p.op) then wire.putInt(p.value)
-        for k while k < numbersIn(p.op) do k += 1 {
-            wire.putFloat(if k < @length(p.numbers) then p.numbers[k] else 0.0)
-        }
+}
+
+# These name a node by its number. For one named by a text there is `add`.
+public function setText(node :: int, text :: string) {
+    wire.putInt(1)
+    wire.putInt(node)
+    wire.putText(text)
+}
+
+public function setBackground(node :: int, color :: int) {
+    wire.putInt(2)
+    wire.putInt(node)
+    wire.putInt(color)
+}
+
+public function setForeground(node :: int, color :: int) {
+    wire.putInt(3)
+    wire.putInt(node)
+    wire.putInt(color)
+}
+
+public function setPosition(node :: int, x :: float, y :: float) {
+    wire.putInt(4)
+    wire.putInt(node)
+    wire.putFloat(x)
+    wire.putFloat(y)
+}
+
+public function setSize(node :: int, w :: float, h :: float) {
+    wire.putInt(5)
+    wire.putInt(node)
+    wire.putFloat(w)
+    wire.putFloat(h)
+}
+
+public function setVisibility(node :: int, visible :: tetra) {
+    wire.putInt(7)
+    wire.putInt(node)
+    wire.putInt(if visible then 1 else 0)
+}
+
+public function setProperty(node :: int, key :: string, value :: string) {
+    wire.putInt(8)
+    wire.putInt(node)
+    wire.putText(key)
+    wire.putText(value)
+}
+
+public function insertChild(parent :: int, index :: int, nodes :: string) {
+    wire.putInt(9)
+    wire.putInt(parent)
+    wire.putText(nodes)
+    wire.putInt(index)
+}
+
+public function removeNode(node :: int) {
+    wire.putInt(10)
+    wire.putInt(node)
+}
+
+public function replaceChildren(parent :: int, nodes :: string) {
+    wire.putInt(11)
+    wire.putInt(parent)
+    wire.putText(nodes)
+}
+
+# Any op, and any kind of id.
+public function add(p :: Patch) {
+    for i while i < @length(OPS) do i += 1 {
+        if OPS[i] == p.op then wire.putInt(i + 1)
+    }
+    # A number for an id, or -1 and then its text.
+    wire.putInt(p.number)
+    if p.number < 0 then wire.putText(p.node)
+    if p.op == .SetProperty then wire.putText(p.key)
+    if hasText(p.op) then wire.putText(p.text)
+    if hasValue(p.op) then wire.putInt(p.value)
+    for k while k < numbersIn(p.op) do k += 1 {
+        wire.putFloat(if k < @length(p.numbers) then p.numbers[k] else 0.0)
+    }
+}
+
+public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
+    startBatch(peer, number)
+    for i while i < @length(batch) do i += 1 {
+        add(batch[i])
     }
     wire.finish()
 }
 
-# Reads the ops of a batch, after its number. If the message is malformed,
-# `wire.takenWhole()` is false afterwards.
-public function takeBatch() returns Patch[] {
-    var batch :: Patch[] is []
-    const count is wire.takeInt()
-    # Every op takes some bytes, so a false count ends with the message.
-    for i while i < count and not wire.spoiled() do i += 1 {
+# ---- Swen's side
+
+# Applies the ops of a batch, after its number, as patch.apply does. If the
+# message is malformed, `wire.takenWhole()` is false afterwards; what came before
+# the fault has been applied, and the caller drops the app with all its nodes.
+public function applyBatch(^scene :: Scene, owner :: int) returns string[] {
+    var errors :: string[] is []
+    var i is 0
+    while not wire.takenWhole() {
         const code is wire.takeInt()
-        if code < 1 or code > @length(OPS) then {
-            # Nothing after it can be understood. This much is never there.
-            while not wire.spoiled() {
-                wire.takeFloat()
-            }
-            return batch
+        if wire.spoiled() or code < 1 or code > @length(OPS) then {
+            wire.spoil()
+            return errors
         }
         const op is OPS[code - 1]
         const said is wire.takeInt()
@@ -90,7 +164,10 @@ public function takeBatch() returns Patch[] {
         for k while k < numbersIn(op) do k += 1 {
             @push(numbers, wire.takeFloat())
         }
-        @push(batch, $Patch { op is op, node is node, number is number, text is text, key is key, numbers is numbers, value is value })
+        if wire.spoiled() then return errors
+        const error is patch.perform(^scene, owner, op, number, node, key, text, value, numbers)
+        if error != "" then @push(errors, patch.complaint(i, number, node, error))
+        i += 1
     }
-    return batch
+    return errors
 }

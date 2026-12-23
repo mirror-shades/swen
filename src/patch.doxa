@@ -91,80 +91,84 @@ public function apply(^scene :: Scene, owner :: int, batch :: Patch[]) returns s
     var errors :: string[] is []
     # By index, as `each` would copy every patch, which costs more than applying it.
     for i while i < @length(batch) do i += 1 {
-        const error is applyOne(^scene, owner, batch[i])
-        if error != "" then {
-            const name is if batch[i].number == NONE then "'" + batch[i].node + "'" else "{batch[i].number}"
-            @push(errors, "op {i} on {name}: {error}")
-        }
+        const error is perform(^scene, owner, batch[i].op, batch[i].number, batch[i].node, batch[i].key, batch[i].text, batch[i].value, batch[i].numbers)
+        if error != "" then @push(errors, complaint(i, batch[i].number, batch[i].node, error))
     }
     return errors
 }
 
-function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
+public function complaint(i :: int, number :: int, node :: string, error :: string) returns string {
+    const name is if number == NONE then "'" + node + "'" else "{number}"
+    return "op {i} on {name}: {error}"
+}
+
+# Applies one op, given as the fields of a Patch. Returns what is wrong with it,
+# or "". They come apart because putting them together costs more than most ops.
+public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int, node :: string, key :: string, text :: string, value :: int, numbers :: float[]) returns string {
     # Looking the id up among the owner's nodes is what keeps apps apart:
     # another app's node cannot be named at all.
-    const s is if p.number == NONE then scene.find(owner, p.node) else scene.findNumber(owner, p.number)
+    const s is if number == NONE then scene.find(owner, node) else scene.findNumber(owner, number)
     if s == NONE then return "no such node"
     const kind is scene.kind[s]
-    for i while i < @length(p.numbers) do i += 1 {
-        if not inRange(p.numbers[i]) then return "number out of range"
+    for i while i < @length(numbers) do i += 1 {
+        if not inRange(numbers[i]) then return "number out of range"
     }
 
     # Where an app is, and that it stays within its bounds, is not up to it.
     if isSurface(^scene, s) then {
-        const placed is p.op == .SetPosition or (p.op == .SetProperty and (p.key == "position" or p.key == "z"))
+        const placed is what == .SetPosition or (what == .SetProperty and (key == "position" or key == "z"))
         if placed then return "an app cannot place itself"
-        if p.op == .SetProperty and p.key == "clip" then return "an app is always clipped"
+        if what == .SetProperty and key == "clip" then return "an app is always clipped"
     }
 
-    match p.op {
+    match what {
         .SetText then {
             if kind != .Text then return "not a text node"
-            const full is scene.refusal(owner, 0, @length(p.text) - @length(scene.body(s)))
+            const full is scene.refusal(owner, 0, @length(text) - @length(scene.body(s)))
             if full != "" then return full
-            scene.setBody(s, p.text)
+            scene.setBody(s, text)
         },
         .SetBackground then {
             if kind != .Rect then return "not a rect"
-            if not isColor(p.value) then return "not a color"
-            scene.setFill(s, p.value)
+            if not isColor(value) then return "not a color"
+            scene.setFill(s, value)
         },
         .SetForeground then {
             if kind != .Text then return "not a text node"
-            if not isColor(p.value) then return "not a color"
-            scene.setInk(s, p.value)
+            if not isColor(value) then return "not a color"
+            scene.setInk(s, value)
         },
         .SetPosition then {
-            if @length(p.numbers) != 2 then return "needs two numbers"
-            scene.setPosition(s, p.numbers[0], p.numbers[1])
+            if @length(numbers) != 2 then return "needs two numbers"
+            scene.setPosition(s, numbers[0], numbers[1])
             scene.follow(s, X, FIXED)
             scene.follow(s, Y, FIXED)
         },
         .SetSize then {
             if kind != .Rect and kind != .Container then return "this node has no size to set"
-            if @length(p.numbers) != 2 then return "needs two numbers"
-            if p.numbers[0] < 0.0 or p.numbers[1] < 0.0 then return "a size cannot be negative"
-            scene.setSize(s, p.numbers[0], p.numbers[1])
+            if @length(numbers) != 2 then return "needs two numbers"
+            if numbers[0] < 0.0 or numbers[1] < 0.0 then return "a size cannot be negative"
+            scene.setSize(s, numbers[0], numbers[1])
             scene.follow(s, WIDTH, FIXED)
             scene.follow(s, HEIGHT, FIXED)
         },
         .SetTransform then {
             if kind != .Transform then return "not a transform"
-            if @length(p.numbers) != 6 then return "needs six numbers"
-            scene.setMatrix(s, p.numbers[0], p.numbers[1], p.numbers[2], p.numbers[3], p.numbers[4], p.numbers[5])
+            if @length(numbers) != 6 then return "needs six numbers"
+            scene.setMatrix(s, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5])
             for k while k < 6 do k += 1 {
                 scene.follow(s, MATRIX + k, FIXED)
             }
         },
         .SetVisibility then {
-            scene.setVisible(s, p.value != 0)
+            scene.setVisible(s, value != 0)
         },
         .SetProperty then {
-            return markup.setProperty(^scene, s, p.key, p.text)
+            return markup.setProperty(^scene, s, key, text)
         },
         .InsertChild then {
             if kind == .Text then return "a text node has no children"
-            return markup.loadNodes(^scene, owner, s, p.value, p.text)
+            return markup.loadNodes(^scene, owner, s, value, text)
         },
         .RemoveNode then {
             if isSurface(^scene, s) then return "an app cannot remove its own root"
@@ -172,7 +176,7 @@ function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
         },
         .ReplaceChildren then {
             if kind == .Text then return "a text node has no children"
-            return replaceAll(^scene, owner, s, p.text)
+            return replaceAll(^scene, owner, s, text)
         },
     }
     return ""

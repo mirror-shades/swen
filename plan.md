@@ -31,8 +31,9 @@
 - [x] Split long flat lists into chunks, so painting can skip most of them.
 - [x] Let a node's id be a number, which is found faster than a text.
 - [x] Skip the layout for nodes that only change color.
-- [ ] Make changing thousands of nodes at once cheaper: building the batch, then
-      applying it.
+- [x] Write changes straight into the message, and apply them while reading it.
+- [x] Race against Qt again on a quiet machine, now that bulk changes are cheaper.
+- [ ] Halve the memory of large scenes: [memory.md](./memory.md).
 
 ## Next: apps
 

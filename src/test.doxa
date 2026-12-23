@@ -26,6 +26,7 @@ each seed in [3, 55, 999] {
 }
 if wanted("markup") then { markup_test.run(); @print("markup ok\n") }
 if wanted("patch") then { patch_test.run(); @print("patch ok\n") }
+if wanted("sent") then { patch_test.sent(); @print("sent ok\n") }
 if wanted("numbered") then { patch_test.numbered(); @print("numbered ok\n") }
 if wanted("limits") then { patch_test.limits(); @print("limits ok\n") }
 if wanted("paint") then { paint_test.run(); @print("paint ok\n") }

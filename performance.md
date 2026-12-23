@@ -44,7 +44,7 @@ order of the three stayed the same for changing one word.
 
 - **Swen has the cheapest small and big changes at every size here.** The recolouring
   figures for Qt are too high in big scenes: each label asks for its own repaint. The
-  detailed comparison below does it better, and there Qt wins with many boxes.
+  detailed comparison below does it better, and there Qt is ahead with 50,000 boxes.
 - **Keeping positions mattered most in big scenes.** Following one changed word among
   10,000 boxes takes about 3 us. Laying everything out took 18,264 us. The kept
   positions cost about 7 MB with 10,000 boxes.
@@ -56,7 +56,48 @@ order of the three stayed the same for changing one word.
   every change: one word among 100 boxes cost 3.4 + 2.2 ms, against 0.7 + 0.3 for Qt
   in the same run.
 
+## Swen and Qt, 2026-12-23
+
+`compare/race.py`, on a quiet machine (4-7% busy), after bulk changes were made cheaper.
+CPU time in milliseconds per change, the X server's included; medians of five runs, or
+of three with 50,000 boxes. What is raced is explained in the next section.
+
+| Change | 500: Swen | as an app | Widgets | 5,000: Swen | as an app | Widgets |
+| --- | --- | --- | --- | --- | --- | --- |
+| One word | 0.04 | 0.07 | 0.05 | 0.04 | 0.08 | 0.21 |
+| One box dragged | 0.05 | 0.09 | 0.10 | 0.05 | 0.09 | 0.41 |
+| Scrolled | 5.9 | 5.9 | 11.9 | 8.3 | 8.6 | 15.1 |
+| 20 replaced | 0.63 | 0.69 | 1.7 | 0.63 | 0.67 | 12.0 |
+| Every visible word | 6.8 | 6.7 | 10.7 | 6.6 | 6.6 | 11.4 |
+| Every color | 5.3 | 5.4 | 10.9 | 7.0 | 7.2 | 12.1 |
+| Every color, rounded | 10.0 | 9.8 | 11.1 | 11.4 | 11.4 | 12.9 |
+| Every color, half transparent | 5.8 | 6.0 | 8.1 | 7.5 | 7.7 | 10.1 |
+| Pile of large see-through boxes | 13.3 | 13.5 | 18.9 | 13.9 | 13.6 | 22.0 |
+| Memory | 15 MB | 18 MB | 28 MB | 30 MB | 33 MB | 33 MB |
+
+| 50,000 boxes | Swen | Widgets |
+| --- | --- | --- |
+| One word | 0.05 | 3.3 |
+| One box dragged | 0.06 | 4.2 |
+| Scrolled | 26 | 25 |
+| 20 replaced | 0.66 | 91 |
+| Every visible word | 6.2 | 14.3 |
+| **Every color** | **21.5** | **17.7** |
+| **Every color, rounded** | **26.8** | **18.7** |
+| **Every color, half transparent** | **21.6** | **15.9** |
+| Pile of large see-through boxes | 14.7 | 23.3 |
+| **Memory** | **157 MB** | **74 MB** |
+
+- **Where Qt Widgets still wins:** recoloring all of 50,000 boxes, by 20-45%; memory at
+  50,000; one word at 500 boxes against an app in its own process; and the time to start
+  with up to 5,000 boxes. Scrolling 50,000 is a tie.
+- **Rounded boxes are the closest of the large changes** at 500 and 5,000, about 10% apart.
+
+Qt Quick was not raced again; its figures below are from the day before.
+
 ## Swen and Qt in detail
+
+*These figures are from before the work described at the end of this section.*
 
 `doxa run build.doxa -- race`, 2026-12-22, same machine. Each change follows the last
 as fast as it can. CPU time in milliseconds per change, the X server's included, as
@@ -113,7 +154,7 @@ Where the app looks cheaper than Swen alone, that is noise too.
 For 15 seconds without a pause, 10,552 replacements of 20 boxes took Swen from 14.6 to
 14.8 MB, and 143,315 changed words from 14.6 to 15.7 MB.
 
-- **Swen loses when very many nodes change at once.** Finding each by its id, setting
+- **Swen lost when very many nodes changed at once.** Finding each by its id, setting
   it and following the change takes 2 to 3 us a box, seen or not; drawing does not grow.
   See below for what numbers in place of text ids changed.
 - **The slowest 1% of large changes take about twice the median**, in all four.
@@ -143,8 +184,22 @@ instructions for each recolored box, which do not depend on what else is running
 | Layout | 3,600-3,800 | 260-350 |
 
 That is a third of the work before painting. The layout took 0.53 us a box and takes
-0.02-0.03. The race against Qt has not been run again since: the computer was busy, and
-two copies of the same program differed by up to twice.
+0.02-0.03.
+
+### Changes written straight into the message
+
+An app writes each op into the message, and Swen applies it as it reads it, with no
+batch in memory at either end. Instructions per op, for 5,000 at once, from making it to
+its being in the scene:
+
+| Change | As patches | In the message |
+| --- | --- | --- |
+| Color | 6,600 | 1,700 |
+| Word | 13,600 | 8,200 |
+
+Most of the old cost was copying the patch, a struct with three texts and an array, each
+time a function returned it. "As patches" is without a message, so an app paid more.
+The race makes its changes this way now, also where Swen draws by itself.
 
 ## Why Qt is quick
 
