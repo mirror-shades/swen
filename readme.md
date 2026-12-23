@@ -36,8 +36,8 @@ bin/swen check root.swen
 
 ```
  .swen ──markup──┐
-                 ├──> Scene ──build──> Frame ──advance──> damage ──paint──> Cairo ──> SDL
- patches ────────┘   (retained)       (one frame)
+                 ├──> Scene ──changes──> Layout ──damage──> paint ──> Cairo ──> SDL
+ patches ────────┘   (retained)         (retained)
 ```
 
 | File | Contents |
@@ -46,8 +46,8 @@ bin/swen check root.swen
 | `src/pool.doxa` | Text storage for the scene |
 | `src/markup.doxa` | `.swen` lexer and parser |
 | `src/patch.doxa` | Patch ops: how an app changes its nodes |
-| `src/frame.doxa` | Layout, paint order, hit-testing, damage |
-| `src/paint.doxa` | Turns a frame into drawing calls |
+| `src/layout.doxa` | Where everything is, hit-testing, damage |
+| `src/paint.doxa` | Turns the damaged part into drawing calls |
 | `src/main.doxa` | Command line and event loop |
 | `src/host.zig` | Cairo and SDL. Doxa reaches C through Zig, so this one file is Zig |
 
@@ -58,13 +58,15 @@ nothing is freed earlier. That suits a compositor, as long as each value lives i
 the right block.
 
 ```
-document   one loaded file        scene, screen          dropped on reload
-└─ event   one turn of the loop   frame, damage, patches dropped every turn
+document   one loaded file        scene, layout          dropped on reload
+└─ event   one turn of the loop   damage, patches        dropped every turn
 ```
 
-- **What a frame needs is computed, used and dropped.** Layout, paint order, damage
-  and decoded text are plain values in the event's block. There are no caches to
-  invalidate.
+- **What only a frame needs is computed, used and dropped.** Damage, sorted children
+  and decoded text are plain values in the event's block.
+- **Positions are kept, and follow the scene's list of changes.** So a change costs
+  what it touches, not what the scene holds. The tests check that they equal a layout
+  made from nothing after every random change.
 - **What outlives a frame is only ever written in place.** Storing a string or
   struct into something long-lived would keep the old one alive too, so the scene
   holds none. Properties are scalars in arrays indexed by node, children are linked

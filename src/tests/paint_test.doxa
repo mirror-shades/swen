@@ -1,8 +1,9 @@
 module host from "../host.zig"
 module markup from "../markup.doxa"
 module paint from "../paint.doxa"
+module layout_test from "./layout_test.doxa"
 import Scene, Kind, NONE, rgba from "../scene.doxa"
-import Screen from "../frame.doxa"
+import Layout from "../layout.doxa"
 
 const W is 160
 const H is 120
@@ -47,7 +48,7 @@ function mutate(^s :: Scene, ^seed :: int, desktop :: int) {
         s.insert(under, fresh, pick(^seed, 4) - 1)
         return
     }
-    const what is pick(^seed, 10)
+    const what is pick(^seed, 11)
     if what == 0 then s.setPosition(n, @float(pick(^seed, 150)) - 10.0, @float(pick(^seed, 110)) - 10.25)
     if what == 1 then s.setFill(n, rgba(pick(^seed, 256), 90, pick(^seed, 256), 255))
     if what == 2 then s.setOpacity(n, @float(pick(^seed, 5)) / 4.0)
@@ -58,6 +59,11 @@ function mutate(^s :: Scene, ^seed :: int, desktop :: int) {
     if what == 7 and s.kind[n] == .Transform then s.setMatrix(n, 0.8, 0.6, -0.6, 0.8, @float(pick(^seed, 20)), 0.0)
     if what == 8 then s.setBody(n, "gy {pick(^seed, 1000)}")
     if what == 9 and s.count() > 25 then s.remove(n)
+    if what == 10 then {
+        const under is pick(^seed, s.slots())
+        const usable is s.kind[under] != .Free and s.kind[under] != .Text and s.isInside(under, desktop)
+        if usable then s.insert(under, n, pick(^seed, 4) - 1)
+    }
 }
 
 # Cairo rounds an antialiased blend differently under a different clip, so equal
@@ -78,18 +84,19 @@ function alike(a :: int, b :: int) returns tetra {
 public function repaint(first_seed :: int) {
     var seed is first_seed
     var s is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
     @assert(host.canvasOpen(W, H), "canvas")
     for i while i < 120 do i += 1 {
         for k while k < 3 do k += 1 {
             mutate(^s, ^seed, doc.desktop)
         }
-        paint.refresh(^s, ^screen, doc.root, 160.0, 120.0)
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        layout_test.expectFresh(^s, ^layout, doc.root, 160.0, 120.0, "seed {first_seed} step {i}")
         if i % 4 == 0 then {
             const partial is snapshot()
             @assert(host.canvasOpen(W, H), "canvas")
-            var blank is Screen.new()
+            var blank is Layout.new()
             paint.refresh(^s, ^blank, doc.root, 160.0, 120.0)
             const full is snapshot()
             each v at p in partial {
@@ -110,8 +117,8 @@ public function moves(first_seed :: int, turns :: int) {
     const doc is markup.load(^kept, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
     @assert(host.canvasOpen(W, H), "canvas")
     {
-        var screen is Screen.new()
-        paint.refresh(^kept, ^screen, doc.root, 160.0, 120.0)
+        var layout is Layout.new()
+        paint.refresh(^kept, ^layout, doc.root, 160.0, 120.0)
     }
     var root is doc.root
     for i while i < turns do i += 1 {
@@ -122,24 +129,25 @@ public function moves(first_seed :: int, turns :: int) {
 
 function movedTurn(^kept :: Scene, start :: int, ^seed :: int, where_ :: string, compare :: tetra) returns int {
     var s is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     const nodes is kept.count()
     const root is kept.moveTo(^s, start)
     @assert(s.count() == nodes and kept.count() == 0, "{where_}: nodes lost")
-    paint.adopt(^s, ^screen, root, 160.0, 120.0)
-    const none is paint.refresh(^s, ^screen, root, 160.0, 120.0)
+    paint.adopt(^s, ^layout, root, 160.0, 120.0)
+    const none is paint.refresh(^s, ^layout, root, 160.0, 120.0)
     @assert(@length(none) == 0, "{where_}: repainted {none}")
 
     const changes is pick(^seed, 6)
     for k while k < changes do k += 1 {
         mutate(^s, ^seed, s.first[root])
-        if pick(^seed, 2) == 0 then paint.refresh(^s, ^screen, root, 160.0, 120.0)
+        if pick(^seed, 2) == 0 then paint.refresh(^s, ^layout, root, 160.0, 120.0)
     }
-    paint.refresh(^s, ^screen, root, 160.0, 120.0)
+    paint.refresh(^s, ^layout, root, 160.0, 120.0)
+    layout_test.expectFresh(^s, ^layout, root, 160.0, 120.0, where_)
     if compare then {
         const carried is snapshot()
         @assert(host.canvasOpen(W, H), "canvas")
-        var blank is Screen.new()
+        var blank is Layout.new()
         paint.refresh(^s, ^blank, root, 160.0, 120.0)
         const full is snapshot()
         each v at p in carried {
@@ -175,7 +183,7 @@ public function run() {
     @assert(host.canvasOpen(W, H), "canvas")
     partOfText()
     var s is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) nodes [
         rect \{ id top size (20, 20) position (10, 10) background (255, 0, 0, 255) \}
         container \{ opacity 0.5 nodes [
@@ -190,7 +198,7 @@ public function run() {
     ] \} \}", W, H)
     @assert(doc.error == "", doc.error)
     @assert(host.canvasOpen(W, H), "canvas")
-    paint.refresh(^s, ^screen, doc.root, 160.0, 120.0)
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
 
     @assert(host.pixel(20, 20) == 4294901760, "opaque red")
     @assert(host.pixel(50, 50) == 4278190335, "background")
@@ -210,7 +218,7 @@ public function run() {
     # invalid UTF-8 is skipped and does not break later drawing
     s.setBody(s.find(0, "words"), @pack([0xFF, 0xFE]))
     s.setFill(s.find(0, "top"), rgba(0, 0, 0, 255))
-    paint.refresh(^s, ^screen, doc.root, 160.0, 120.0)
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
     @assert(host.canvasOk(), "still usable")
     @assert(host.pixel(20, 20) == 4278190080, "repainted black")
     @assert(blue(host.pixel(20, 75)) == 255 and red(host.pixel(20, 75)) == 0, "old text cleared")

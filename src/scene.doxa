@@ -60,8 +60,18 @@ public struct Scene {
     public clip :: tetra[],
     public hittable :: tetra[],
 
-    # Set by any change that alters how the node looks; cleared once drawn.
+    # Some child has a z, so the children must be sorted to be drawn.
+    public stacked :: tetra[],
+
+    # Since the last frame, each slot at most once in a list:
+    #   touched, listed in `changed`: the node looks different, or is gone
+    #   moved: and so may everything under it; always touched as well
+    #   lonely, listed in `bereft`: it lost a child
     public touched :: tetra[],
+    public moved :: tetra[],
+    lonely :: tetra[],
+    public changed :: int[],
+    public bereft :: int[],
     # Set when a text node's size must be measured again.
     public unmeasured :: tetra[],
 
@@ -88,7 +98,8 @@ public struct Scene {
             opacity is [], radius is [], z is [],
             fill is [], ink is [], text_size is [],
             visible is [], clip is [], hittable is [],
-            touched is [], unmeasured is [],
+            stacked is [], touched is [], moved is [], lonely is [],
+            changed is [], bereft is [], unmeasured is [],
             text is pool,
             buckets is [], id_next is [], id_hash is [], ids is 0,
             free_head is -1, live is 0, dirty is false,
@@ -197,8 +208,9 @@ public struct Scene {
         this.clip[s] is false
         this.hittable[s] is true
         this.unmeasured[s] is kind == .Text
+        this.stacked[s] is false
         this.live += 1
-        this.touch(s)
+        this.move(s)
         return s
     }
 
@@ -228,7 +240,10 @@ public struct Scene {
         @push(this.visible, true)
         @push(this.clip, false)
         @push(this.hittable, true)
+        @push(this.stacked, false)
         @push(this.touched, false)
+        @push(this.moved, false)
+        @push(this.lonely, false)
         @push(this.unmeasured, false)
         @push(this.id_next, NONE)
         @push(this.id_hash, 0)
@@ -268,7 +283,8 @@ public struct Scene {
         this.prev[child] is after
         if after == NONE then this.first[parent] is child else this.next[after] is child
         if before == NONE then this.last[parent] is child else this.prev[before] is child
-        this.touch(child)
+        if this.z[child] != 0 then this.stacked[parent] is true
+        this.move(child)
         return true
     }
 
@@ -282,7 +298,11 @@ public struct Scene {
         this.parent[s] is NONE
         this.prev[s] is NONE
         this.next[s] is NONE
-        this.dirty is true
+        if not this.lonely[p] then {
+            this.lonely[p] is true
+            @push(this.bereft, p)
+        }
+        this.move(s)
     }
 
     # Removes a node and everything under it.
@@ -305,7 +325,7 @@ public struct Scene {
         this.next[s] is this.free_head
         this.free_head is s
         this.live -= 1
-        this.dirty is true
+        this.touch(s)
     }
 
     # ---- text and ids
@@ -379,22 +399,35 @@ public struct Scene {
     # ---- properties. Setting a value a node already has changes nothing.
 
     public method touch(s :: int) {
-        this.touched[s] is true
         this.dirty is true
+        if this.touched[s] then return
+        this.touched[s] is true
+        @push(this.changed, s)
+    }
+
+    # For a change that carries over to everything under the node.
+    public method move(s :: int) {
+        this.moved[s] is true
+        this.touch(s)
+    }
+
+    # For a change to the node's own box, which its children feel if it clips.
+    method reshape(s :: int) {
+        if this.clip[s] then this.move(s) else this.touch(s)
     }
 
     public method setBody(s :: int, text :: string) {
         if this.text.equals(s * 2, text) then return
         this.text.set(s * 2, text)
         this.unmeasured[s] is true
-        this.touch(s)
+        this.reshape(s)
     }
 
     public method setTextSize(s :: int, size :: float) {
         if this.text_size[s] == size then return
         this.text_size[s] is size
         this.unmeasured[s] is true
-        this.touch(s)
+        this.reshape(s)
     }
 
     # The size the renderer measured for a text node.
@@ -408,14 +441,14 @@ public struct Scene {
         if this.x[s] == x and this.y[s] == y then return
         this.x[s] is x
         this.y[s] is y
-        this.touch(s)
+        this.move(s)
     }
 
     public method setSize(s :: int, w :: float, h :: float) {
         if this.w[s] == w and this.h[s] == h then return
         this.w[s] is w
         this.h[s] is h
-        this.touch(s)
+        this.reshape(s)
     }
 
     public method setMatrix(s :: int, a :: float, b :: float, c :: float, d :: float, e :: float, f :: float) {
@@ -426,7 +459,7 @@ public struct Scene {
         this.matrix[m + 3] is d
         this.matrix[m + 4] is e
         this.matrix[m + 5] is f
-        this.touch(s)
+        this.move(s)
     }
 
     public method setFill(s :: int, color :: int) {
@@ -444,31 +477,32 @@ public struct Scene {
     public method setOpacity(s :: int, opacity :: float) {
         if this.opacity[s] == opacity then return
         this.opacity[s] is opacity
-        this.touch(s)
+        this.move(s)
     }
 
     public method setRadius(s :: int, radius :: float) {
         if this.radius[s] == radius then return
         this.radius[s] is radius
-        this.touch(s)
+        this.reshape(s)
     }
 
     public method setZ(s :: int, z :: int) {
         if this.z[s] == z then return
         this.z[s] is z
-        this.touch(s)
+        if z != 0 and this.parent[s] != NONE then this.stacked[this.parent[s]] is true
+        this.move(s)
     }
 
     public method setVisible(s :: int, visible :: tetra) {
         if this.visible[s] == visible then return
         this.visible[s] is visible
-        this.touch(s)
+        this.move(s)
     }
 
     public method setClip(s :: int, clip :: tetra) {
         if this.clip[s] == clip then return
         this.clip[s] is clip
-        this.touch(s)
+        this.move(s)
     }
 
     public method setHittable(s :: int, hittable :: tetra) {
@@ -477,8 +511,15 @@ public struct Scene {
 
     # Called once a frame has been made from the current state.
     public method settle() {
-        for s while s < @length(this.touched) do s += 1 {
+        while @length(this.changed) > 0 {
+            const s is this.changed[@length(this.changed) - 1]
             this.touched[s] is false
+            this.moved[s] is false
+            @pop(this.changed)
+        }
+        while @length(this.bereft) > 0 {
+            this.lonely[this.bereft[@length(this.bereft) - 1]] is false
+            @pop(this.bereft)
         }
         this.dirty is false
     }

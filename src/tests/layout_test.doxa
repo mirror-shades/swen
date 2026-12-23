@@ -1,11 +1,8 @@
 import Scene, NONE, DESKTOP from "../scene.doxa"
-import Frame, Screen, Step from "../frame.doxa"
+import Layout from "../layout.doxa"
 
-function boxOf(^f :: Frame, s :: int) returns float[] {
-    for i while i < @length(f.step) do i += 1 {
-        if f.step[i] == .Draw and f.node[i] == s then return @slice(f.box, i * 4, 4)
-    }
-    return []
+function four(from_ :: float[], s :: int) returns float[] {
+    return @slice(from_, s * 4, 4)
 }
 
 function same(a :: float[], b :: float[]) returns tetra {
@@ -16,33 +13,39 @@ function same(a :: float[], b :: float[]) returns tetra {
     return true
 }
 
+# What is kept must be exactly what laying out from nothing gives. Call it when
+# the layout is up to date.
+public function expectFresh(^scene :: Scene, ^kept :: Layout, root :: int, w :: float, h :: float, what :: string) {
+    var fresh is Layout.new()
+    fresh.update(^scene, root, w, h)
+    for s while s < scene.slots() do s += 1 {
+        @assert(same(four(kept.box, s), four(fresh.box, s)), "{what}: box of {s} is {four(kept.box, s)}, not {four(fresh.box, s)}")
+        @assert(same(four(kept.inside, s), four(fresh.inside, s)), "{what}: inside of {s} is {four(kept.inside, s)}, not {four(fresh.inside, s)}")
+        @assert(same(four(kept.reach, s), four(fresh.reach, s)), "{what}: reach of {s} is {four(kept.reach, s)}, not {four(fresh.reach, s)}")
+        if fresh.reach[s * 4 + 2] > fresh.reach[s * 4] then {
+            @assert(same(@slice(kept.matrix, s * 6, 6), @slice(fresh.matrix, s * 6, 6)), "{what}: matrix of {s}")
+        }
+    }
+}
+
 function expectBox(^scene :: Scene, root :: int, s :: int, wanted :: float[], what :: string) {
-    var f :: Frame
-    f.build(^scene, root, 200.0, 200.0)
-    const got is boxOf(^f, s)
+    var l is Layout.new()
+    l.update(^scene, root, 200.0, 200.0)
+    const got is four(l.box, s)
     @assert(same(got, wanted), "{what}: {got}")
 }
 
 function hitAt(^scene :: Scene, root :: int, x :: float, y :: float) returns int {
-    var f :: Frame
-    f.build(^scene, root, 200.0, 200.0)
-    return f.hitTest(^scene, x, y)
+    var l is Layout.new()
+    l.update(^scene, root, 200.0, 200.0)
+    return l.hitTest(^scene, x, y)
 }
 
-function step(^scene :: Scene, ^screen :: Screen, root :: int) returns float[] {
-    var f :: Frame
-    f.build(^scene, root, 200.0, 200.0)
-    const damage is screen.advance(^f, scene.slots(), 200.0, 200.0)
+function step(^scene :: Scene, ^layout :: Layout, root :: int) returns float[] {
+    const damage is layout.update(^scene, root, 200.0, 200.0)
     scene.settle()
+    expectFresh(^scene, ^layout, root, 200.0, 200.0, "step")
     return damage
-}
-
-# The bounds of the first Layer or Clip a node opens.
-function groupOf(^f :: Frame, s :: int, open :: Step) returns float[] {
-    for i while i < @length(f.step) do i += 1 {
-        if f.step[i] == open and f.node[i] == s then return @slice(f.box, i * 4, 4)
-    }
-    return []
 }
 
 # A group's bounds hold what is drawn inside it, and nothing else.
@@ -66,29 +69,33 @@ function groups() {
     s.setPosition(far, 150.0, 150.0)
     s.setSize(far, 10.0, 10.0)
 
-    var f :: Frame
-    f.build(^s, root, 200.0, 200.0)
-    const clip is groupOf(^f, pane, .Clip)
+    var l is Layout.new()
+    step(^s, ^l, root)
+    const clip is four(l.inside, pane)
     @assert(same(clip, [50.0, 30.0, 60.0, 40.0]), "clip bounds: {clip}")
-    const layer is groupOf(^f, outer, .Layer)
+    const layer is four(l.reach, outer)
     @assert(same(layer, [20.0, 20.0, 60.0, 60.0]), "layer bounds: {layer}")
-    for i while i < @length(f.step) do i += 1 {
-        const opens is f.step[i] == .Layer or f.step[i] == .Clip
-        if opens then {
-            const ending is if f.step[i] == .Layer then Step.EndLayer else Step.EndClip
-            const end is f.close[i]
-            @assert(f.step[end] == ending and f.node[end] == f.node[i], "step {i} ends at its own end")
-        } else {
-            @assert(f.close[i] == NONE, "step {i} opens nothing")
-        }
-    }
 
     # everything inside is clipped away
     s.setPosition(inner, 100.0, 100.0)
-    var g :: Frame
-    g.build(^s, root, 200.0, 200.0)
-    const none is groupOf(^g, pane, .Clip)
+    step(^s, ^l, root)
+    const none is four(l.inside, pane)
     @assert(same(none, [0.0, 0.0, 0.0, 0.0]), "empty clip bounds: {none}")
+
+    # a node that goes to another parent leaves the first one's bounds
+    s.insert(root, pane, -1)
+    step(^s, ^l, root)
+    const left is four(l.reach, outer)
+    @assert(same(left, [0.0, 0.0, 0.0, 0.0]), "bounds after losing a child: {left}")
+
+    # its slot is used again somewhere else before the next frame
+    s.remove(far)
+    const again is s.create(.Rect, DESKTOP)
+    @assert(again == far, "the slot is used again")
+    s.setSize(again, 5.0, 5.0)
+    s.insert(outer, again, -1)
+    const damage is step(^s, ^l, root)
+    @assert(same(damage, [149.0, 149.0, 162.0, 162.0, 0.0, 0.0, 7.0, 7.0]), "old and new place: {damage}")
 }
 
 public function run() {
@@ -126,22 +133,22 @@ public function run() {
     @assert(hitAt(^s, root, 85.0, 25.0) == NONE, "no hit outside the clip")
 
     # damage: everything, then nothing, then old and new places
-    var screen is Screen.new()
-    @assert(@length(step(^s, ^screen, root)) > 0, "first frame")
-    @assert(@length(step(^s, ^screen, root)) == 0, "no change, no damage")
+    var layout is Layout.new()
+    @assert(@length(step(^s, ^layout, root)) > 0, "first frame")
+    @assert(@length(step(^s, ^layout, root)) == 0, "no change, no damage")
     s.setPosition(b, 150.0, 100.0)
-    const moved is step(^s, ^screen, root)
+    const moved is step(^s, ^layout, root)
     @assert(same(moved, [99.0, 99.0, 122.0, 122.0, 149.0, 99.0, 172.0, 122.0]), "move: {moved}")
     s.setFill(b, 255)
-    @assert(@length(step(^s, ^screen, root)) == 4, "recolor damages one place")
+    @assert(@length(step(^s, ^layout, root)) == 4, "recolor damages one place")
     s.setPosition(tilt, 11.0, 20.0)
-    @assert(@length(step(^s, ^screen, root)) == 4, "moving a parent damages its child, merged")
+    @assert(@length(step(^s, ^layout, root)) == 4, "moving a parent damages its child, merged")
     s.setVisible(b, false)
-    @assert(@length(step(^s, ^screen, root)) == 4, "hiding damages the old place")
+    @assert(@length(step(^s, ^layout, root)) == 4, "hiding damages the old place")
     s.setFill(b, 254)
-    @assert(@length(step(^s, ^screen, root)) == 0, "changing a hidden node shows nothing")
+    @assert(@length(step(^s, ^layout, root)) == 0, "changing a hidden node shows nothing")
     s.remove(frame_)
-    const gone is step(^s, ^screen, root)
+    const gone is step(^s, ^layout, root)
     @assert(same(gone, [59.0, 0.0, 82.0, 22.0]), "removal: {gone}")
 
     # z decides the top; equal z keeps document order

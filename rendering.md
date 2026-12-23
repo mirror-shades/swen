@@ -47,10 +47,10 @@ slow, and that drawing is not why. These two come before strips.
 
 - [x] **Send only the changed part to the window.** The whole window used to be
       copied, about 5 ms for one word.
-- [ ] **Lay out only what changed.** The talk's rule, not to schedule what does not
-      show, one step earlier: a group that keeps its bounds between frames can be
-      skipped when it is unchanged or out of sight. Long flat lists need splitting
-      into chunks for this to help them.
+- [x] **Lay out only what changed.** Positions and group bounds are kept between
+      frames, and a group outside the damage is skipped with one check.
+- [ ] **Split long flat lists into chunks.** Painting still checks every child of a
+      group it enters, 180 us with 10,000.
 
 ## Then: strips on the CPU
 

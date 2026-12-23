@@ -3,12 +3,12 @@
 #
 #   full     everything is repainted
 #   small    one 20 pixel box, away from everything else, is repainted
-#   layout   nothing is: what building a frame and comparing it costs
+#   layout   nothing is: what following a change costs when none of it shows
 
 module host from "./host.zig"
 module paint from "./paint.doxa"
 import Scene, Kind, NONE, rgba from "./scene.doxa"
-import Screen from "./frame.doxa"
+import Layout from "./layout.doxa"
 import time from @std()
 
 const W is 1280.0
@@ -80,33 +80,33 @@ function median(times :: int[]) returns int {
 
 function measure(name :: string, item :: Item) {
     var s is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     const root is add(^s, .Rect, NONE, 0.0, 0.0, W, H, rgba(40, 50, 60, 255))
     for i while i < ITEMS do i += 1 {
         addItem(^s, root, item, i)
     }
     const dot is add(^s, .Rect, root, 4.0, 4.0, 20.0, 20.0, 255)
     if not host.canvasOpen(1280, 720) then @panic("cannot make a canvas")
-    paint.refresh(^s, ^screen, root, W, H)
+    paint.refresh(^s, ^layout, root, W, H)
 
     var full :: int[] is []
     for i while i < 31 do i += 1 {
         s.touch(root)
         const began is time.monotonic()
-        paint.refresh(^s, ^screen, root, W, H)
+        paint.refresh(^s, ^layout, root, W, H)
         @push(full, time.monotonic() - began)
     }
     var small :: int[] is []
     for i while i < 101 do i += 1 {
         s.setFill(dot, rgba(i, 0, 0, 255))
         const began is time.monotonic()
-        paint.refresh(^s, ^screen, root, W, H)
+        paint.refresh(^s, ^layout, root, W, H)
         @push(small, time.monotonic() - began)
     }
     var layout :: int[] is []
     for i while i < 101 do i += 1 {
         const began is time.monotonic()
-        paint.refresh(^s, ^screen, root, W, H)
+        paint.refresh(^s, ^layout, root, W, H)
         @push(layout, time.monotonic() - began)
     }
     if not host.canvasOk() then @panic("cairo reported an error")

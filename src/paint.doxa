@@ -1,12 +1,13 @@
-# Turns a frame into drawing calls, touching only what was damaged.
+# Turns the scene into drawing calls, touching only what was damaged.
 
 module host from "./host.zig"
-import Scene, Kind from "./scene.doxa"
-import Frame, Screen from "./frame.doxa"
+import Scene, Kind, NONE from "./scene.doxa"
+import Layout, paintOrder from "./layout.doxa"
 
 # Measures the text nodes whose text or size changed.
 public function measure(^scene :: Scene) {
-    for s while s < scene.slots() do s += 1 {
+    for i while i < @length(scene.changed) do i += 1 {
+        const s is scene.changed[i]
         if scene.unmeasured[s] and scene.kind[s] == .Text then {
             const size is scene.text_size[s]
             scene.setMeasured(s, host.textWidth(scene.body(s), size), host.textHeight(size))
@@ -15,89 +16,71 @@ public function measure(^scene :: Scene) {
 }
 
 # Brings the canvas up to date and returns the rectangles that were repainted,
-# four numbers each. The layout behind it is gone when this returns.
-public function refresh(^scene :: Scene, ^screen :: Screen, root :: int, width :: float, height :: float) returns float[] {
+# four numbers each.
+public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) returns float[] {
     measure(^scene)
-    var frame :: Frame
-    frame.build(^scene, root, width, height)
-    const damage is screen.advance(^frame, scene.slots(), width, height)
+    const damage is layout.update(^scene, root, width, height)
     scene.settle()
     # One pass per rectangle: Cairo is several times slower when it clips to a
     # shape made of many.
     for d while d < @length(damage) do d += 4 {
-        paint(^scene, ^frame, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        host.paintBegin(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        paint(^scene, ^layout, root, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
     }
     return damage
 }
 
-# Takes over a canvas that already shows this scene, as after a move: remembers
+# Takes over a canvas that already shows this scene, as after a move: works out
 # where everything is and draws nothing.
-public function adopt(^scene :: Scene, ^screen :: Screen, root :: int, width :: float, height :: float) {
+public function adopt(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) {
     measure(^scene)
-    var frame :: Frame
-    frame.build(^scene, root, width, height)
-    screen.advance(^frame, scene.slots(), width, height)
+    layout.update(^scene, root, width, height)
     scene.settle()
 }
 
-function paint(^scene :: Scene, ^frame :: Frame, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
-    host.paintBegin(x0, y0, x1, y1)
-    var i is 0
-    while i < @length(frame.step) {
-        const s is frame.node[i]
-        const shows is touches(^frame, i, x0, y0, x1, y1)
-        # A Layer or Clip that is not opened is stepped over, contents and all.
-        var next is i + 1
-        match frame.step[i] {
-            .Draw then {
-                if shows then draw(^scene, ^frame, i, s, 1.0)
-            },
-            .Layer then {
-                # A node with nothing inside it can be faded without a layer.
-                const alone is frame.close[i] == i + 2
-                if shows and not alone then {
-                    const b is i * 4
-                    host.layerBegin(frame.box[b], frame.box[b + 1], frame.box[b + 2], frame.box[b + 3])
-                } else {
-                    if shows then draw(^scene, ^frame, i + 1, s, scene.opacity[s])
-                    next is frame.close[i] + 1
-                }
-            },
-            .EndLayer then host.layerEnd(scene.opacity[s]),
-            .Clip then {
-                if shows then {
-                    host.clipBegin()
-                    const usable is useMatrix(^frame, i)
-                    if usable then host.clipBox(scene.w[s], scene.h[s], scene.radius[s])
-                    else host.clipBox(0.0, 0.0, 0.0)  # an empty clip: nothing inside shows
-                } else {
-                    next is frame.close[i] + 1
-                }
-            },
-            .EndClip then host.clipEnd(),
+# Draws what a node and everything under it show inside the rectangle.
+function paint(^scene :: Scene, ^layout :: Layout, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    if not layout.reachMeets(s, x0, y0, x1, y1) then return
+    const r is s * 4
+    const opacity is scene.opacity[s]
+    # A node with nothing inside it can be faded without a layer.
+    const alone is layout.inside[r + 2] <= layout.inside[r]
+    const layered is opacity < 1.0 and not alone
+    if layered then host.layerBegin(layout.reach[r], layout.reach[r + 1], layout.reach[r + 2], layout.reach[r + 3])
+    if layout.boxMeets(s, x0, y0, x1, y1) then draw(^scene, ^layout, s, if layered then 1.0 else opacity)
+
+    if layout.insideMeets(s, x0, y0, x1, y1) then {
+        const clipped is scene.clip[s]
+        if clipped then {
+            host.clipBegin()
+            const usable is useMatrix(^layout, s)
+            if usable then host.clipBox(scene.w[s], scene.h[s], scene.radius[s])
+            else host.clipBox(0.0, 0.0, 0.0)  # an empty clip: nothing inside shows
         }
-        i is next
+        if scene.stacked[s] then {
+            const order is paintOrder(^scene, s)
+            each child in order {
+                paint(^scene, ^layout, child, x0, y0, x1, y1)
+            }
+        } else {
+            var c is scene.first[s]
+            while c != NONE {
+                if layout.reachMeets(c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
+                c is scene.next[c]
+            }
+        }
+        if clipped then host.clipEnd()
     }
+    if layered then host.layerEnd(opacity)
 }
 
-function draw(^scene :: Scene, ^frame :: Frame, i :: int, s :: int, opacity :: float) {
-    if not useMatrix(^frame, i) then return
+function draw(^scene :: Scene, ^layout :: Layout, s :: int, opacity :: float) {
+    if not useMatrix(^layout, s) then return
     if scene.kind[s] == .Rect then host.fillBox(scene.w[s], scene.h[s], scene.radius[s], scene.fill[s], opacity)
     if scene.kind[s] == .Text then host.drawText(scene.body(s), scene.text_size[s], scene.ink[s], opacity)
 }
 
-function useMatrix(^frame :: Frame, i :: int) returns tetra {
-    const m is i * 6
-    return host.setMatrix(frame.matrix[m], frame.matrix[m + 1], frame.matrix[m + 2], frame.matrix[m + 3], frame.matrix[m + 4], frame.matrix[m + 5])
-}
-
-# Whether step i, or the group it opens, draws anything inside the rectangle.
-function touches(^frame :: Frame, i :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
-    const b is i * 4
-    # Nothing to draw: not a painting node, clipped away, or an empty group.
-    if frame.box[b + 2] <= frame.box[b] then return false
-    # A pixel wider than the box, as the damage around it is.
-    const across is frame.box[b] - 1.0 < x1 and frame.box[b + 2] + 1.0 > x0
-    const down is frame.box[b + 1] - 1.0 < y1 and frame.box[b + 3] + 1.0 > y0
-    return across and down
+function useMatrix(^layout :: Layout, s :: int) returns tetra {
+    const m is s * 6
+    return host.setMatrix(layout.matrix[m], layout.matrix[m + 1], layout.matrix[m + 2], layout.matrix[m + 3], layout.matrix[m + 4], layout.matrix[m + 5])
 }

@@ -4,7 +4,7 @@ module host from "./host.zig"
 module markup from "./markup.doxa"
 module paint from "./paint.doxa"
 import Scene, NONE from "./scene.doxa"
-import Frame, Screen from "./frame.doxa"
+import Layout from "./layout.doxa"
 import file, io, process, time from @std()
 
 const USAGE is "usage: swen <command> [options]
@@ -99,12 +99,12 @@ function dump(path :: string, width :: int, height :: int) {
     var scene is Scene.new()
     const doc is markup.load(^scene, read(path), width, height)
     paint.measure(^scene)
-    var frame :: Frame
-    frame.build(^scene, doc.root, scene.w[doc.desktop], scene.h[doc.desktop])
-    dumpNode(^scene, ^frame, doc.root, 0)
+    var layout is Layout.new()
+    layout.update(^scene, doc.root, scene.w[doc.desktop], scene.h[doc.desktop])
+    dumpNode(^scene, ^layout, doc.root, 0, true)
 }
 
-function dumpNode(^scene :: Scene, ^frame :: Frame, s :: int, depth :: int) {
+function dumpNode(^scene :: Scene, ^layout :: Layout, s :: int, depth :: int, around :: tetra) {
     var line is ""
     for i while i < depth do i += 1 {
         @push(line, "  ")
@@ -114,31 +114,26 @@ function dumpNode(^scene :: Scene, ^frame :: Frame, s :: int, depth :: int) {
     if scene.id(s) != "" then @push(line, " #{scene.id(s)}")
     if scene.body(s) != "" then @push(line, " \"{scene.body(s)}\"")
     @push(line, " owner {scene.owner[s]}")
-    var shown is false
-    for i while i < @length(frame.step) do i += 1 {
-        if frame.step[i] == .Draw and frame.node[i] == s then {
-            shown is true
-            const b is i * 4
-            if frame.box[b + 2] > frame.box[b] then @push(line, "  ({frame.box[b]}, {frame.box[b + 1]}) to ({frame.box[b + 2]}, {frame.box[b + 3]})")
-        }
-    }
+    const shown is around and scene.visible[s] and scene.opacity[s] > 0.0
+    const b is s * 4
+    if layout.box[b + 2] > layout.box[b] then @push(line, "  ({layout.box[b]}, {layout.box[b + 1]}) to ({layout.box[b + 2]}, {layout.box[b + 3]})")
     if not shown then @push(line, "  hidden")
     @print("{line}\n")
     var c is scene.first[s]
     while c != NONE {
-        dumpNode(^scene, ^frame, c, depth + 1)
+        dumpNode(^scene, ^layout, c, depth + 1, shown)
         c is scene.next[c]
     }
 }
 
 function shot(path :: string, out :: string, width :: int, height :: int) {
     var scene is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     const doc is markup.load(^scene, read(path), width, height)
     const w is scene.w[doc.desktop]
     const h is scene.h[doc.desktop]
     openCanvas(w, h)
-    paint.refresh(^scene, ^screen, doc.root, w, h)
+    paint.refresh(^scene, ^layout, doc.root, w, h)
     if not host.savePng(out) then fail("cannot write {out}")
 }
 
@@ -186,10 +181,10 @@ function runWindow(path :: string, o :: Options) {
 # memory for the next turn.
 function runDocument(^session :: Session, ^kept :: Scene) {
     var scene is Scene.new()
-    var screen is Screen.new()
+    var layout is Layout.new()
     if session.leave == .Move then {
         session.root is kept.moveTo(^scene, session.root)
-        paint.adopt(^scene, ^screen, session.root, session.w, session.h)
+        paint.adopt(^scene, ^layout, session.root, session.w, session.h)
     } else {
         loadDocument(^session, ^scene)
     }
@@ -202,7 +197,7 @@ function runDocument(^session :: Session, ^kept :: Scene) {
     do {
         if scene.dirty then {
             const began is time.monotonic()
-            const damage is paint.refresh(^scene, ^screen, root, w, h)
+            const damage is paint.refresh(^scene, ^layout, root, w, h)
             for d while d < @length(damage) do d += 4 {
                 host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
             }
@@ -227,7 +222,7 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             session.leave is Leave.Quit
             return
         } else if event == 2 then {
-            press(^scene, root, w, h)
+            press(^scene, ^layout)
         } else if event == 4 then {
             host.presentAll()
         } else {
@@ -265,10 +260,8 @@ function loadDocument(^session :: Session, ^scene :: Scene) {
 }
 
 # Names what was pressed. Delivering it to the owner is the protocol's job.
-function press(^scene :: Scene, root :: int, w :: float, h :: float) {
-    var frame :: Frame
-    frame.build(^scene, root, w, h)
-    const s is frame.hitTest(^scene, @float(host.eventX()), @float(host.eventY()))
+function press(^scene :: Scene, ^layout :: Layout) {
+    const s is layout.hitTest(^scene, @float(host.eventX()), @float(host.eventY()))
     if s != NONE then @print("press: {scene.kind[s]} #{scene.id(s)} owner {scene.owner[s]}\n")
 }
 
