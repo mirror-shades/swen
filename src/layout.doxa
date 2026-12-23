@@ -7,22 +7,30 @@
 # What is kept must equal what laying out from nothing would give. The tests
 # compare the two after random changes.
 
+module host from "./host.zig"
 import Scene, Kind, NONE from "./scene.doxa"
 
 public struct Layout {
-    # World transform, six per slot (see Scene.matrix). Only right for a node
-    # that is shown.
-    public matrix :: float[],
-    # Bounds in the world, cut to the canvas and to every clip around them, as
-    # x0, y0, x1, y1; four per slot. All zero when there is nothing to see.
-    #   box: what the node draws itself
-    #   inside: everything drawn below it
-    #   reach: both
-    public box :: float[],
-    public inside :: float[],
-    public reach :: float[],
+    # Where the node's own zero is in the world, and which row of `linear` turns
+    # and scales it: that of the nearest matrix, its own or one above, or NONE.
+    # Only right for a node that is shown.
+    tx :: float[],
+    ty :: float[],
+    frame_ :: int[],
+    # Four per row of Scene.matrix: a, b, c, d, with everything above included.
+    linear :: float[],
 
-    # The same as `reach` for a whole chunk of children (see Scene.chunk), and
+    # Bounds in the world, cut to the canvas and to every clip around them, as
+    # x0, y0, x1, y1. All zero when there is nothing to see.
+    #   box: what the node draws itself; four per slot
+    #   inside: everything drawn below it; four per row of Scene.family
+    # Rows are used again, so `inside` counts only for the slot in `home`.
+    # A node's reach is both together.
+    public box :: float[],
+    inside :: float[],
+    home :: int[],
+
+    # The reach of a whole chunk of children (see Scene.chunk), and
     # whether it must be worked out again before use.
     public span :: float[],
     public stale :: tetra[],
@@ -42,21 +50,27 @@ public struct Layout {
     sy0 :: float,
     sx1 :: float,
     sy1 :: float,
+    # What `measure` found.
+    rx0 :: float,
+    ry0 :: float,
+    rx1 :: float,
+    ry1 :: float,
 
     public function new() returns Layout {
         return $Layout {
-            matrix is [], box is [], inside is [], reach is [],
+            tx is [], ty is [], frame_ is [], linear is [], box is [], inside is [], home is [],
             span is [], stale is [],
             root is NONE, width is 0.0, height is 0.0,
             levels is [], level_next is [], waiting is [],
             sx0 is 0.0, sy0 is 0.0, sx1 is 0.0, sy1 is 0.0,
+            rx0 is 0.0, ry0 is 0.0, rx1 is 0.0, ry1 is 0.0,
         }
     }
 
     # Follows the scene's changes. Returns what must be repainted as x0, y0,
     # x1, y1 per rectangle, in whole pixels.
     public method update(^scene :: Scene, root :: int, width :: float, height :: float) returns float[] {
-        this.grow(scene.slots(), scene.chunkSlots())
+        this.grow(scene.slots(), scene.chunkSlots(), scene.families(), scene.turns())
         var damage :: float[] is []
         if root != this.root or width != this.width or height != this.height then {
             this.start(^scene, root, width, height)
@@ -88,7 +102,16 @@ public struct Layout {
         return damage
     }
 
-    method grow(slots :: int, chunks :: int) {
+    method grow(slots :: int, chunks :: int, families :: int, turns :: int) {
+        while @length(this.linear) < turns * 4 {
+            @push(this.linear, 0.0)
+        }
+        while @length(this.home) < families {
+            for k while k < 4 do k += 1 {
+                @push(this.inside, 0.0)
+            }
+            @push(this.home, NONE)
+        }
         while @length(this.stale) < chunks {
             for k while k < 4 do k += 1 {
                 @push(this.span, 0.0)
@@ -96,13 +119,11 @@ public struct Layout {
             @push(this.stale, true)
         }
         while @length(this.waiting) < slots {
-            for k while k < 6 do k += 1 {
-                @push(this.matrix, 0.0)
-            }
+            @push(this.tx, 0.0)
+            @push(this.ty, 0.0)
+            @push(this.frame_, NONE)
             for k while k < 4 do k += 1 {
                 @push(this.box, 0.0)
-                @push(this.inside, 0.0)
-                @push(this.reach, 0.0)
             }
             @push(this.level_next, NONE)
             @push(this.waiting, false)
@@ -116,8 +137,9 @@ public struct Layout {
         this.height is height
         for i while i < @length(this.box) do i += 1 {
             this.box[i] is 0.0
-            this.inside[i] is 0.0
-            this.reach[i] is 0.0
+        }
+        for i while i < @length(this.home) do i += 1 {
+            this.home[i] is NONE
         }
         var unused :: float[] is []
         this.visit(^scene, root, NONE, 0.0, 0.0, width, height, ^unused)
@@ -126,7 +148,7 @@ public struct Layout {
     # Brings one changed node up to date.
     method follow(^scene :: Scene, s :: int, ^damage :: float[]) {
         if scene.kind[s] == .Free then {
-            this.vanish(s, ^damage)
+            this.vanish(^scene, s, ^damage)
             return
         }
         var shown is isShown(^scene, s)
@@ -141,20 +163,23 @@ public struct Layout {
         }
         if top != this.root then shown is false
 
-        const before is @slice(this.reach, s * 4, 4)
+        this.measure(^scene, s)
+        const x0 is this.rx0
+        const y0 is this.ry0
+        const x1 is this.rx1
+        const y1 is this.ry1
         if not scene.moved[s] then {
             # Only its own look or size changed. Hidden, it has no box to update.
             if not shown then return
             this.surround(^scene, s)
             this.settleBox(^scene, s, ^damage)
-            this.join(s)
         } else if shown then {
             this.surround(^scene, s)
             this.visit(^scene, s, scene.parent[s], this.sx0, this.sy0, this.sx1, this.sy1, ^damage)
         } else {
             this.hide(^scene, s, ^damage)
         }
-        this.tell(^scene, s, before, depth)
+        this.tell(^scene, s, x0, y0, x1, y1, depth)
     }
 
     # Lays out a node and everything under it, cut to the rectangle given.
@@ -193,52 +218,72 @@ public struct Layout {
 
     # world = parent's world * translate(position) * matrix
     method place(^scene :: Scene, s :: int, parent :: int) {
-        const o is s * 6
-        const a is scene.matrix[o]
-        const b is scene.matrix[o + 1]
-        const c is scene.matrix[o + 2]
-        const d is scene.matrix[o + 3]
-        const tx is scene.matrix[o + 4] + scene.x[s]
-        const ty is scene.matrix[o + 5] + scene.y[s]
-        var pa is 1.0
-        var pb is 0.0
-        var pc is 0.0
-        var pd is 1.0
-        var pe is 0.0
-        var pf is 0.0
-        if parent != NONE then {
-            const p is parent * 6
-            pa is this.matrix[p]
-            pb is this.matrix[p + 1]
-            pc is this.matrix[p + 2]
-            pd is this.matrix[p + 3]
-            pe is this.matrix[p + 4]
-            pf is this.matrix[p + 5]
+        const above is if parent == NONE then NONE else this.frame_[parent]
+        const own is scene.turn[s]
+        const x is scene.x[s] + (if own == NONE then 0.0 else scene.matrix[own * 6 + 4])
+        const y is scene.y[s] + (if own == NONE then 0.0 else scene.matrix[own * 6 + 5])
+        const px is if parent == NONE then 0.0 else this.tx[parent]
+        const py is if parent == NONE then 0.0 else this.ty[parent]
+        const l is above * 4
+        if above == NONE then {
+            this.tx[s] is x + px
+            this.ty[s] is y + py
+        } else {
+            this.tx[s] is this.linear[l] * x + this.linear[l + 2] * y + px
+            this.ty[s] is this.linear[l + 1] * x + this.linear[l + 3] * y + py
         }
-        this.matrix[o] is pa * a + pc * b
-        this.matrix[o + 1] is pb * a + pd * b
-        this.matrix[o + 2] is pa * c + pc * d
-        this.matrix[o + 3] is pb * c + pd * d
-        this.matrix[o + 4] is pa * tx + pc * ty + pe
-        this.matrix[o + 5] is pb * tx + pd * ty + pf
+        this.frame_[s] is if own == NONE then above else own
+        if own == NONE then return
+
+        const a is scene.matrix[own * 6]
+        const b is scene.matrix[own * 6 + 1]
+        const c is scene.matrix[own * 6 + 2]
+        const d is scene.matrix[own * 6 + 3]
+        const pa is if above == NONE then 1.0 else this.linear[l]
+        const pb is if above == NONE then 0.0 else this.linear[l + 1]
+        const pc is if above == NONE then 0.0 else this.linear[l + 2]
+        const pd is if above == NONE then 1.0 else this.linear[l + 3]
+        const o is own * 4
+        this.linear[o] is pa * a + pc * b
+        this.linear[o + 1] is pb * a + pd * b
+        this.linear[o + 2] is pa * c + pc * d
+        this.linear[o + 3] is pb * c + pd * d
+    }
+
+    # A node's transform in the world, as Scene.matrix has its own.
+    public method world(s :: int) returns float[] {
+        if this.frame_[s] == NONE then return [1.0, 0.0, 0.0, 1.0, this.tx[s], this.ty[s]]
+        const l is this.frame_[s] * 4
+        return [this.linear[l], this.linear[l + 1], this.linear[l + 2], this.linear[l + 3], this.tx[s], this.ty[s]]
+    }
+
+    # Has the renderer draw in the node's own coordinates. False if they are
+    # squeezed flat and nothing would show.
+    public method enter(s :: int) returns tetra {
+        if this.frame_[s] == NONE then return host.setMatrix(1.0, 0.0, 0.0, 1.0, this.tx[s], this.ty[s])
+        const l is this.frame_[s] * 4
+        return host.setMatrix(this.linear[l], this.linear[l + 1], this.linear[l + 2], this.linear[l + 3], this.tx[s], this.ty[s])
     }
 
     # Cuts the rectangle in sx0..sy1 to the bounds of the node's local box.
     method spread(^scene :: Scene, s :: int) {
-        const m is s * 6
-        var x0 is 0.0
-        var y0 is 0.0
-        var x1 is 0.0
-        var y1 is 0.0
-        for c while c < 4 do c += 1 {
-            const px is if c % 2 == 0 then 0.0 else scene.w[s]
-            const py is if c < 2 then 0.0 else scene.h[s]
-            const wx is this.matrix[m] * px + this.matrix[m + 2] * py + this.matrix[m + 4]
-            const wy is this.matrix[m + 1] * px + this.matrix[m + 3] * py + this.matrix[m + 5]
-            if c == 0 or wx < x0 then x0 is wx
-            if c == 0 or wy < y0 then y0 is wy
-            if c == 0 or wx > x1 then x1 is wx
-            if c == 0 or wy > y1 then y1 is wy
+        # Sizes are never negative, so without a turn this is all there is.
+        var x0 is this.tx[s]
+        var y0 is this.ty[s]
+        var x1 is x0 + scene.w[s]
+        var y1 is y0 + scene.h[s]
+        if this.frame_[s] != NONE then {
+            const m is this.frame_[s] * 4
+            for c while c < 4 do c += 1 {
+                const px is if c % 2 == 0 then 0.0 else scene.w[s]
+                const py is if c < 2 then 0.0 else scene.h[s]
+                const wx is this.linear[m] * px + this.linear[m + 2] * py + this.tx[s]
+                const wy is this.linear[m + 1] * px + this.linear[m + 3] * py + this.ty[s]
+                if c == 0 or wx < x0 then x0 is wx
+                if c == 0 or wy < y0 then y0 is wy
+                if c == 0 or wx > x1 then x1 is wx
+                if c == 0 or wy > y1 then y1 is wy
+            }
         }
         this.sx0 is larger(x0, this.sx0)
         this.sy0 is larger(y0, this.sy0)
@@ -275,7 +320,7 @@ public struct Layout {
 
     # The node and everything under it is no longer seen.
     method hide(^scene :: Scene, s :: int, ^damage :: float[]) {
-        this.vanish(s, ^damage)
+        this.vanish(^scene, s, ^damage)
         this.spoil(^scene, s)
         var c is scene.first[s]
         while c != NONE {
@@ -284,14 +329,15 @@ public struct Layout {
         }
     }
 
-    method vanish(s :: int, ^damage :: float[]) {
+    method vanish(^scene :: Scene, s :: int, ^damage :: float[]) {
         const b is s * 4
         addDamage(^damage, this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3], this.width, this.height)
         for k while k < 4 do k += 1 {
             this.box[b + k] is 0.0
-            this.inside[b + k] is 0.0
-            this.reach[b + k] is 0.0
         }
+        # Nothing inside either: the row, if there is one, no longer counts.
+        const row is scene.family[s]
+        if row != NONE then this.home[row] is NONE
     }
 
     # Every chunk of a node's children must be worked out again.
@@ -303,7 +349,7 @@ public struct Layout {
         }
     }
 
-    # Works out `inside` from the children, then `reach`.
+    # Works out `inside` from the children.
     method collect(^scene :: Scene, s :: int) {
         this.sx0 is 0.0
         this.sy0 is 0.0
@@ -311,7 +357,7 @@ public struct Layout {
         this.sy1 is 0.0
         const head is scene.firstChunk(s)
         if head == NONE then {
-            this.reachOf(^scene, scene.first[s], scene.slots())
+            this.includeRun(^scene, scene.first[s], scene.slots())
         } else {
             var c is head
             while c != NONE {
@@ -329,12 +375,14 @@ public struct Layout {
                 c is scene.chunk_next[c]
             }
         }
-        const i is s * 4
+        const row is scene.family[s]
+        if row == NONE then return
+        this.home[row] is s
+        const i is row * 4
         this.inside[i] is this.sx0
         this.inside[i + 1] is this.sy0
         this.inside[i + 2] is this.sx1
         this.inside[i + 3] is this.sy1
-        this.join(s)
     }
 
     method measureChunk(^scene :: Scene, c :: int) {
@@ -342,7 +390,7 @@ public struct Layout {
         this.sy0 is 0.0
         this.sx1 is 0.0
         this.sy1 is 0.0
-        this.reachOf(^scene, scene.chunk_first[c], scene.chunk_count[c])
+        this.includeRun(^scene, scene.chunk_first[c], scene.chunk_count[c])
         const b is c * 4
         this.span[b] is this.sx0
         this.span[b + 1] is this.sy0
@@ -352,11 +400,13 @@ public struct Layout {
     }
 
     # Widens sx0..sy1 by the reach of up to `count` siblings.
-    method reachOf(^scene :: Scene, start_ :: int, count :: int) {
+    method includeRun(^scene :: Scene, start_ :: int, count :: int) {
         var c is start_
         for i while i < count and c != NONE do i += 1 {
-            const r is c * 4
-            this.include(this.reach[r], this.reach[r + 1], this.reach[r + 2], this.reach[r + 3])
+            const b is c * 4
+            this.include(this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+            const i4 is this.insideRow(^scene, c) * 4
+            if i4 >= 0 then this.include(this.inside[i4], this.inside[i4 + 1], this.inside[i4 + 2], this.inside[i4 + 3])
             c is scene.next[c]
         }
     }
@@ -370,52 +420,79 @@ public struct Layout {
         if none or y1 > this.sy1 then this.sy1 is y1
     }
 
-    method join(s :: int) {
+    # The row of `inside` that holds for a node, or NONE if nothing is inside.
+    method insideRow(^scene :: Scene, s :: int) returns int {
+        const row is scene.family[s]
+        if row == NONE then return NONE
+        return if this.home[row] == s then row else NONE
+    }
+
+    # Whether anything is drawn below a node.
+    public method holds(^scene :: Scene, s :: int) returns tetra {
+        const i is this.insideRow(^scene, s) * 4
+        return i >= 0 and this.inside[i + 2] > this.inside[i]
+    }
+
+    public method insideOf(^scene :: Scene, s :: int) returns float[] {
+        const row is this.insideRow(^scene, s)
+        return if row == NONE then [0.0, 0.0, 0.0, 0.0] else @slice(this.inside, row * 4, 4)
+    }
+
+    # What a node and everything below it cover.
+    public method reachOf(^scene :: Scene, s :: int) returns float[] {
+        this.measure(^scene, s)
+        return [this.rx0, this.ry0, this.rx1, this.ry1]
+    }
+
+    # The same into rx0..ry1, as making an array for every changed node costs more
+    # than all the rest of following it.
+    method measure(^scene :: Scene, s :: int) {
         const b is s * 4
-        const drawn is this.box[b + 2] > this.box[b]
-        const holds is this.inside[b + 2] > this.inside[b]
-        if drawn and holds then {
-            this.reach[b] is smaller(this.box[b], this.inside[b])
-            this.reach[b + 1] is smaller(this.box[b + 1], this.inside[b + 1])
-            this.reach[b + 2] is larger(this.box[b + 2], this.inside[b + 2])
-            this.reach[b + 3] is larger(this.box[b + 3], this.inside[b + 3])
-        } else {
-            for k while k < 4 do k += 1 {
-                this.reach[b + k] is if drawn then this.box[b + k] else this.inside[b + k]
-            }
-        }
+        this.rx0 is this.box[b]
+        this.ry0 is this.box[b + 1]
+        this.rx1 is this.box[b + 2]
+        this.ry1 is this.box[b + 3]
+        const i is this.insideRow(^scene, s) * 4
+        if i < 0 then return
+        if this.inside[i + 2] <= this.inside[i] then return
+        const drawn is this.rx1 > this.rx0
+        if not drawn or this.inside[i] < this.rx0 then this.rx0 is this.inside[i]
+        if not drawn or this.inside[i + 1] < this.ry0 then this.ry0 is this.inside[i + 1]
+        if not drawn or this.inside[i + 2] > this.rx1 then this.rx1 is this.inside[i + 2]
+        if not drawn or this.inside[i + 3] > this.ry1 then this.ry1 is this.inside[i + 3]
     }
 
     # ---- passing a change of reach up the tree
 
     # Has the parent's `inside` worked out again, if this node's change of reach
     # can have altered it. Most cannot, which spares going through its siblings.
-    method tell(^scene :: Scene, s :: int, before :: float[], depth :: int) {
+    method tell(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float, depth :: int) {
         const p is scene.parent[s]
         if p == NONE then return
-        const r is s * 4
-        const i is p * 4
-        const was is before[2] > before[0]
-        const now is this.reach[r + 2] > this.reach[r]
+        this.measure(^scene, s)
+        const was is x1 > x0
+        const now is this.rx1 > this.rx0
+        const moved is this.rx0 != x0 or this.ry0 != y0 or this.rx1 != x1 or this.ry1 != y1
         var same is true
-        var moved is false
-        for k while k < 4 do k += 1 {
-            const edge is this.inside[i + k]
-            const old is before[k]
-            const fresh is this.reach[r + k]
-            if fresh != old then moved is true
-            const low is k < 2
-            # It held this edge in place and has let go, or sticks out past it.
-            if was and not (now and fresh == old) then {
-                if low and old <= edge then same is false
-                if not low and old >= edge then same is false
+        const i is this.insideRow(^scene, p) * 4
+        const holds_ is i >= 0 and this.inside[i + 2] > this.inside[i]
+        if not holds_ then same is not now
+        else {
+            const e0 is this.inside[i]
+            const e1 is this.inside[i + 1]
+            const e2 is this.inside[i + 2]
+            const e3 is this.inside[i + 3]
+            # It held an edge in place and has let go, or sticks out past one.
+            if was then {
+                if x0 <= e0 and not (now and this.rx0 == x0) then same is false
+                if y0 <= e1 and not (now and this.ry0 == y0) then same is false
+                if x1 >= e2 and not (now and this.rx1 == x1) then same is false
+                if y1 >= e3 and not (now and this.ry1 == y1) then same is false
             }
             if now then {
-                if low and fresh < edge then same is false
-                if not low and fresh > edge then same is false
+                if this.rx0 < e0 or this.ry0 < e1 or this.rx1 > e2 or this.ry1 > e3 then same is false
             }
         }
-        if now and this.inside[i + 2] <= this.inside[i] then same is false
         const c is scene.chunk[s]
         if moved and c != NONE then {
             this.stale[c] is true
@@ -440,9 +517,13 @@ public struct Layout {
                 const s is this.levels[d]
                 this.levels[d] is this.level_next[s]
                 this.waiting[s] is false
-                const before is @slice(this.reach, s * 4, 4)
+                this.measure(^scene, s)
+                const x0 is this.rx0
+                const y0 is this.ry0
+                const x1 is this.rx1
+                const y1 is this.ry1
                 this.collect(^scene, s)
-                this.tell(^scene, s, before, d)
+                this.tell(^scene, s, x0, y0, x1, y1, d)
             }
         }
     }
@@ -454,14 +535,15 @@ public struct Layout {
         return meet(this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3], x0, y0, x1, y1)
     }
 
-    public method insideMeets(s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
-        const b is s * 4
+    public method insideMeets(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const b is this.insideRow(^scene, s) * 4
+        if b < 0 then return false
         return meet(this.inside[b], this.inside[b + 1], this.inside[b + 2], this.inside[b + 3], x0, y0, x1, y1)
     }
 
-    public method reachMeets(s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
-        const b is s * 4
-        return meet(this.reach[b], this.reach[b + 1], this.reach[b + 2], this.reach[b + 3], x0, y0, x1, y1)
+    # Whether any of a node or what is below it can be in a rectangle.
+    public method reachMeets(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        return this.boxMeets(s, x0, y0, x1, y1) or this.insideMeets(^scene, s, x0, y0, x1, y1)
     }
 
     public method spanMeets(c :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
@@ -476,8 +558,8 @@ public struct Layout {
     }
 
     method hit(^scene :: Scene, s :: int, px :: float, py :: float) returns int {
-        if not this.reachMeets(s, px, py, px, py) then return NONE
-        if this.insideMeets(s, px, py, px, py) then {
+        if not this.reachMeets(^scene, s, px, py, px, py) then return NONE
+        if this.insideMeets(^scene, s, px, py, px, py) then {
             if not scene.clip[s] or this.covers(^scene, s, px, py) then {
                 if scene.stacked[s] then {
                     const order is paintOrder(^scene, s)
@@ -486,7 +568,7 @@ public struct Layout {
                         if found != NONE then return found
                     }
                 } else {
-                    var c is scene.last[s]
+                    var c is scene.last(s)
                     while c != NONE {
                         const part is scene.chunk[c]
                         if part != NONE and not this.spanMeets(part, px, py, px, py) then {
@@ -507,15 +589,15 @@ public struct Layout {
 
     # Whether the point is inside a node's own box, however it is transformed.
     method covers(^scene :: Scene, s :: int, px :: float, py :: float) returns tetra {
-        const o is s * 6
-        const a is this.matrix[o]
-        const b is this.matrix[o + 1]
-        const c is this.matrix[o + 2]
-        const d is this.matrix[o + 3]
+        const m is this.world(s)
+        const a is m[0]
+        const b is m[1]
+        const c is m[2]
+        const d is m[3]
         const det is a * d - b * c
         if det == 0.0 then return false
-        const dx is px - this.matrix[o + 4]
-        const dy is py - this.matrix[o + 5]
+        const dx is px - m[4]
+        const dy is py - m[5]
         const x is (d * dx - c * dy) / det
         const y is (a * dy - b * dx) / det
         return x >= 0.0 and y >= 0.0 and x < scene.w[s] and y < scene.h[s]

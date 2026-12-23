@@ -11,7 +11,7 @@ public function run() {
     @assert(s.insert(root, c, 1), "insert middle")
     @assert(s.first[root] == b, "b first")
     @assert(s.next[b] == c and s.next[c] == a and s.next[a] == NONE, "forward links")
-    @assert(s.last[root] == a and s.prev[a] == c and s.prev[c] == b, "backward links")
+    @assert(s.last(root) == a and s.prev[a] == c and s.prev[c] == b, "backward links")
     @assert(not s.insert(a, root, -1), "cycle refused")
     @assert(not s.insert(a, a, -1), "self insert refused")
     @assert(s.parent[a] == root, "a refused insert changes nothing")

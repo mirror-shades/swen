@@ -1,4 +1,4 @@
-# Memory: the plan
+# Memory
 
 50,000 boxes are 100,000 nodes and took 157 MB; Qt Widgets takes 74 (performance.md).
 About 42 MB of it was data, 58 were buffers left behind when arrays grew, 17 the unused
@@ -12,14 +12,15 @@ when the array grows, and spare room is left untouched. The size is set with
 | --- | --- | --- | --- |
 | Before | 157 MB | 31 MB | 15 MB |
 | From 1 MiB on, Doxa's default | 118 | 29 | 15 |
-| **From 128 KiB on, as Swen is built** | **84** | **25** | **15** |
+| From 128 KiB on, as Swen is built | 84 | 25 | 15 |
 | From 32 KiB on (tried in a copy) | 80 | 21 | 15 |
+| **From 128 KiB on, and part B in Swen** | **70** | **23** | **15** |
 
 An array of 100,000 numbers passes through 512, 256 and 128 KiB before it reaches 1 MiB,
 and by default leaves those behind: about 33 MB over all arrays. Instructions for a change stay
 within 3% of before, and fall by 6% for every color of 50,000 boxes.
 
-**So part A is on hold.** It has nothing left to do that is worth a pause. Part B is worth about 16 MB at 50,000 boxes either way, which would give about 68.
+**So part A is on hold.** It has nothing left to do that is worth a pause. Part B is done.
 
 ## What it rests on
 
@@ -55,30 +56,38 @@ Measured in Doxa with arrays of 100,000 numbers, which need 781 KB:
 Steps 1 and 2 are small and bring nearly all of it for a document. Step 3 is for apps,
 whose nodes arrive while Swen runs.
 
-## Part B: less for each node
+## Part B: less for each node (done, but for step 7)
 
-A node takes 437 bytes. In the order of what they give for the work:
+A node took 437 bytes. In the order of what they give for the work:
 
 | Step | Bytes less | How |
 | --- | --- | --- |
 | 1. A node's own transform | 40 | Only `transform` nodes can have one. They get an index into a table; the rest have position alone |
 | 2. Its place in the world | 24 | Position, and the nearest transform above, whose turn and scale all below it share |
 | 3. `reach` | 32 | Worked out from `box` and `inside` where it is asked for |
-| 4. `inside` | 24 | Only for nodes with children, in a table. Without any it is empty |
+| 4. `inside`, last child, number of children | 40 | Only for nodes with children, in tables with a row each |
 | 5. Color, size | 16 | `fill` and `ink` share an array, as no node has both; so do `radius` and `text_size` |
 | 6. Text runs | 16 | Offset and length in one number |
 | 7. Hash of the id, kind | 15 | The hash worked out again when needed; the kind as a byte |
 
-Together 167 bytes, which leaves 270. Steps 1 to 4 are 120 of them. Steps 5 to 7 are only
-worth doing if the target is missed without them.
+Steps 1 to 6 are 168 bytes, less some 60 for each node that has children. Step 7 was not
+needed; it would make finding a node by a text id slower.
 
-The tables have free lists of their own, and are part of what moves in part A.
+Rows of the tables are used again. A row of `inside` says which node wrote it, so that a
+new owner never sees the bounds of the last.
 
-## Order
+Instructions for a change against before, in thousands, with 50,000 boxes:
 
-1. B1 and B2, together, since both change how a node is placed.
-2. B3 and B4.
-3. B5 to B7, if needed.
+| | Before | After |
+| --- | --- | --- |
+| One word | 170 | 180 |
+| 20 boxes replaced | 3,780 | 3,510 |
+| Scrolled | 216,800 | 137,500 |
+| Every visible word | 26,600 | 26,000 |
+| Every color | 93,600 | 94,000 |
+
+(One word varies by 80 from run to run.) 42 pages drawn by both versions, 40 of them random
+with transforms, clips and opacity, were the same in every pixel.
 
 ## Checks at every step
 
@@ -89,4 +98,4 @@ The tables have free lists of their own, and are part of what moves in part A.
   reason: B2 to B4 trade memory for a little work, and scrolling uses them most.
 - Six greedy apps, 3,000 connections and the soak test still settle.
 
-**Target:** under 74 MB at 50,000 boxes, which needs part B.
+**Target:** under 74 MB at 50,000 boxes, as Qt Widgets has. Met: 70.

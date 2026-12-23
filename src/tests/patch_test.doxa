@@ -93,6 +93,26 @@ public function sent() {
     @assert(wire.takenWhole() and @length(wrong) == 4 and "{wrong}" == "{wrong2}", "{wrong} but {wrong2}")
     expectAlike(^direct, ^through, "patches")
 
+    # Colors by number take a way of their own through a message. It refuses the
+    # same: a text, a box, a node that is gone, and one of another app.
+    const colors is [
+        patch.byNumber(2, patch.setBackground("", 5)), patch.byNumber(8, patch.setForeground("", 5)), patch.byNumber(99, patch.setBackground("", 5)),
+        patch.byNumber(1, patch.setBackground("", 6)), patch.byNumber(8, patch.setBackground("", 0)), patch.byNumber(8, patch.setBackground("", 4294967295)),
+        patch.byNumber(2, patch.setForeground("", 4294967295)), patch.byNumber(4, patch.setBackground("", 1)), patch.byNumber(5, patch.setForeground("", 1)),
+    ]
+    each owner in [1, 2] {
+        const said is patch.apply(^direct, owner, colors)
+        wire.compose()
+        for i while i < @length(colors) do i += 1 {
+            protocol.add(colors[i])
+        }
+        wire.reread()
+        const said2 is protocol.applyBatch(^through, owner)
+        @assert(@length(said) == (if owner == 1 then 5 else 9) and "{said}" == "{said2}", "colors of {owner}: {said} but {said2}")
+        expectAlike(^direct, ^through, "colors")
+    }
+    @assert(through.color[through.findNumber(1, 8)] == 4294967295, "the last color stays")
+
     # The short ways of writing an op say the same as the patches.
     const again is [
         patch.byNumber(2, patch.setText("", "c")), patch.byNumber(8, patch.setBackground("", 4000000000)), patch.byNumber(2, patch.setForeground("", 78)),
@@ -124,10 +144,10 @@ function expectAlike(^a :: Scene, ^b :: Scene, what :: string) {
         if a.kind[n] != .Free then {
             const tree is a.parent[n] == b.parent[n] and a.next[n] == b.next[n] and a.label(n) == b.label(n) and a.kind[n] == b.kind[n]
             const place is a.x[n] == b.x[n] and a.y[n] == b.y[n] and a.w[n] == b.w[n] and a.h[n] == b.h[n] and a.z[n] == b.z[n]
-            const look is a.fill[n] == b.fill[n] and a.ink[n] == b.ink[n] and a.radius[n] == b.radius[n] and a.visible[n] == b.visible[n]
+            const look is a.color[n] == b.color[n] and a.detail[n] == b.detail[n] and a.visible[n] == b.visible[n]
             @assert(tree and place and look and a.body(n) == b.body(n), "{what}: node {n} differs")
             for k while k < 6 do k += 1 {
-                @assert(a.matrix[n * 6 + k] == b.matrix[n * 6 + k], "{what}: matrix of {n}")
+                @assert(a.matrixAt(n, k) == b.matrixAt(n, k), "{what}: matrix of {n}")
             }
         }
     }

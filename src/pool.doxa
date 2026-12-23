@@ -6,24 +6,25 @@
 # array fills, live runs are slid together; it only grows when more than half
 # of it is live, so its size follows the text it holds, never its history.
 
+const SPAN is 2147483648
+
 public struct TextPool {
     bytes :: byte[],
-    off :: int[],
-    len :: int[],
+    # Where each run starts and how long it is, as start * SPAN + length.
+    runs :: int[],
     used :: int,
     live :: int,
 
     # Adds an empty run and returns its index.
     public method addRun() returns int {
-        @push(this.off, 0)
-        @push(this.len, 0)
-        return @length(this.off) - 1
+        @push(this.runs, 0)
+        return @length(this.runs) - 1
     }
 
     public method set(run :: int, text :: string) {
         const n is @length(text)
-        this.live += n - this.len[run]
-        this.len[run] is 0
+        this.live += n - this.size(run)
+        this.runs[run] is 0
         if n == 0 then return
         if this.used + n > @length(this.bytes) then this.reserve(n)
         const src is @unpack(text)
@@ -31,23 +32,22 @@ public struct TextPool {
         for i while i < n do i += 1 {
             this.bytes[base + i] is src[i]
         }
-        this.off[run] is base
-        this.len[run] is n
+        this.runs[run] is base * SPAN + n
         this.used is base + n
     }
 
     # The run as a string in the caller's arena.
     public method get(run :: int) returns string {
-        if this.len[run] == 0 then return ""
-        return @pack(@slice(this.bytes, this.off[run], this.len[run]))
+        if this.runs[run] == 0 then return ""
+        return @pack(@slice(this.bytes, this.runs[run] // SPAN, this.size(run)))
     }
 
     public method size(run :: int) returns int {
-        return this.len[run]
+        return this.runs[run] % SPAN
     }
 
     public method equals(run :: int, text :: string) returns tetra {
-        if this.len[run] != @length(text) then return false
+        if this.size(run) != @length(text) then return false
         return this.get(run) == text
     }
 
@@ -70,10 +70,11 @@ public struct TextPool {
             this.bytes[i] is packed[i]
         }
         var next is 0
-        for r while r < @length(this.len) do r += 1 {
-            if this.len[r] > 0 then {
-                this.off[r] is next
-                next += this.len[r]
+        for r while r < @length(this.runs) do r += 1 {
+            const size is this.size(r)
+            if size > 0 then {
+                this.runs[r] is next * SPAN + size
+                next += size
             }
         }
         this.used is live
@@ -89,9 +90,9 @@ public struct TextPool {
     # Every live run's bytes, in run order.
     method livePacked() returns byte[] {
         var out :: byte[] is []
-        for r while r < @length(this.len) do r += 1 {
-            const start is this.off[r]
-            const stop is start + this.len[r]
+        for r while r < @length(this.runs) do r += 1 {
+            const start is this.runs[r] // SPAN
+            const stop is start + this.size(r)
             for i is start while i < stop do i += 1 {
                 @push(out, this.bytes[i])
             }

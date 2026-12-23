@@ -54,7 +54,7 @@ function turn(^kept :: Scene, start :: int, wanted :: int[]) returns int {
     @assert(@length(none) == 0, "a move repaints nothing: {none}")
     expect(wanted, "taking over")
     const top is s.find(1, "top")
-    const color is s.fill[top]
+    const color is s.color[top]
     s.setFill(top, 255)
     const damage is paint.refresh(^s, ^layout, root, @float(W), @float(H))
     @assert(@length(damage) == 4 and damage[2] - damage[0] < 50.0, "one node repainted: {damage}")

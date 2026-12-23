@@ -145,6 +145,8 @@ public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
 public function applyBatch(^scene :: Scene, owner :: int) returns string[] {
     var errors :: string[] is []
     var i is 0
+    # Shared, as making an empty one for each op costs more than most ops.
+    const none :: float[] is []
     while not wire.takenWhole() {
         const code is wire.takeInt()
         if wire.spoiled() or code < 1 or code > @length(OPS) then {
@@ -154,18 +156,32 @@ public function applyBatch(^scene :: Scene, owner :: int) returns string[] {
         const op is OPS[code - 1]
         const said is wire.takeInt()
         const number is if said < 0 then NONE else said
+        if number != NONE and (op == .SetBackground or op == .SetForeground) then {
+            const value is wire.takeColor()
+            if wire.spoiled() then return errors
+            const error is patch.recolor(^scene, owner, op == .SetForeground, number, value)
+            if error != "" then @push(errors, patch.complaint(i, number, "", error))
+            i += 1
+            continue
+        }
         const node is if number == NONE then wire.takeText() else ""
         const key is if op == .SetProperty then wire.takeText() else ""
         const text is if hasText(op) then wire.takeText() else ""
         var value is 0
         if op == .SetBackground or op == .SetForeground then value is wire.takeColor()
         else if hasValue(op) then value is wire.takeInt()
-        var numbers :: float[] is []
-        for k while k < numbersIn(op) do k += 1 {
-            @push(numbers, wire.takeFloat())
+        var error is ""
+        if numbersIn(op) == 0 then {
+            if wire.spoiled() then return errors
+            error is patch.perform(^scene, owner, op, number, node, key, text, value, none)
+        } else {
+            var numbers :: float[] is []
+            for k while k < numbersIn(op) do k += 1 {
+                @push(numbers, wire.takeFloat())
+            }
+            if wire.spoiled() then return errors
+            error is patch.perform(^scene, owner, op, number, node, key, text, value, numbers)
         }
-        if wire.spoiled() then return errors
-        const error is patch.perform(^scene, owner, op, number, node, key, text, value, numbers)
         if error != "" then @push(errors, patch.complaint(i, number, node, error))
         i += 1
     }

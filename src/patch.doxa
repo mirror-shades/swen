@@ -129,14 +129,10 @@ public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int
             scene.setBody(s, text)
         },
         .SetBackground then {
-            if kind != .Rect then return "not a rect"
-            if not isColor(value) then return "not a color"
-            scene.setFill(s, value)
+            return applyColor(^scene, s, false, value)
         },
         .SetForeground then {
-            if kind != .Text then return "not a text node"
-            if not isColor(value) then return "not a color"
-            scene.setInk(s, value)
+            return applyColor(^scene, s, true, value)
         },
         .SetPosition then {
             if @length(numbers) != 2 then return "needs two numbers"
@@ -179,6 +175,22 @@ public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int
             return replaceAll(^scene, owner, s, text)
         },
     }
+    return ""
+}
+
+# SetBackground, or SetForeground for a text, on a node named by a number. The
+# same as `perform`, at a third of the cost: colors come by the thousand.
+public function recolor(^scene :: Scene, owner :: int, ofText :: tetra, number :: int, value :: int) returns string {
+    const s is scene.findNumber(owner, number)
+    if s == NONE then return "no such node"
+    return applyColor(^scene, s, ofText, value)
+}
+
+function applyColor(^scene :: Scene, s :: int, ofText :: tetra, value :: int) returns string {
+    if ofText and scene.kind[s] != .Text then return "not a text node"
+    if not ofText and scene.kind[s] != .Rect then return "not a rect"
+    if not isColor(value) then return "not a color"
+    if ofText then scene.setInk(s, value) else scene.setFill(s, value)
     return ""
 }
 

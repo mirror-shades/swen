@@ -9,7 +9,7 @@ public function measure(^scene :: Scene) {
     for i while i < @length(scene.changed) do i += 1 {
         const s is scene.changed[i]
         if scene.unmeasured[s] and scene.kind[s] == .Text then {
-            const size is scene.text_size[s]
+            const size is scene.detail[s]
             scene.setMeasured(s, host.textWidth(scene.body(s), size), host.textHeight(size))
         }
     }
@@ -40,21 +40,23 @@ public function adopt(^scene :: Scene, ^layout :: Layout, root :: int, width :: 
 
 # Draws what a node and everything under it show inside the rectangle.
 function paint(^scene :: Scene, ^layout :: Layout, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
-    if not layout.reachMeets(s, x0, y0, x1, y1) then return
-    const r is s * 4
+    if not layout.reachMeets(^scene, s, x0, y0, x1, y1) then return
     const opacity is scene.opacity[s]
     # A node with nothing inside it can be faded without a layer.
-    const alone is layout.inside[r + 2] <= layout.inside[r]
+    const alone is not layout.holds(^scene, s)
     const layered is opacity < 1.0 and not alone
-    if layered then host.layerBegin(layout.reach[r], layout.reach[r + 1], layout.reach[r + 2], layout.reach[r + 3])
+    if layered then {
+        const reach is layout.reachOf(^scene, s)
+        host.layerBegin(reach[0], reach[1], reach[2], reach[3])
+    }
     if layout.boxMeets(s, x0, y0, x1, y1) then draw(^scene, ^layout, s, if layered then 1.0 else opacity)
 
-    if layout.insideMeets(s, x0, y0, x1, y1) then {
+    if layout.insideMeets(^scene, s, x0, y0, x1, y1) then {
         const clipped is scene.clip[s]
         if clipped then {
             host.clipBegin()
-            const usable is useMatrix(^layout, s)
-            if usable then host.clipBox(scene.w[s], scene.h[s], scene.radius[s])
+            const usable is layout.enter(s)
+            if usable then host.clipBox(scene.w[s], scene.h[s], scene.detail[s])
             else host.clipBox(0.0, 0.0, 0.0)  # an empty clip: nothing inside shows
         }
         if scene.stacked[s] then {
@@ -76,7 +78,7 @@ function paint(^scene :: Scene, ^layout :: Layout, s :: int, x0 :: float, y0 :: 
 function paintRun(^scene :: Scene, ^layout :: Layout, start_ :: int, count :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
     var c is start_
     for i while i < count and c != NONE do i += 1 {
-        if layout.reachMeets(c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
+        if layout.reachMeets(^scene, c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
         c is scene.next[c]
     }
 }
@@ -90,12 +92,7 @@ function paintChunks(^scene :: Scene, ^layout :: Layout, head :: int, x0 :: floa
 }
 
 function draw(^scene :: Scene, ^layout :: Layout, s :: int, opacity :: float) {
-    if not useMatrix(^layout, s) then return
-    if scene.kind[s] == .Rect then host.fillBox(scene.w[s], scene.h[s], scene.radius[s], scene.fill[s], opacity)
-    if scene.kind[s] == .Text then host.drawText(scene.body(s), scene.text_size[s], scene.ink[s], opacity)
-}
-
-function useMatrix(^layout :: Layout, s :: int) returns tetra {
-    const m is s * 6
-    return host.setMatrix(layout.matrix[m], layout.matrix[m + 1], layout.matrix[m + 2], layout.matrix[m + 3], layout.matrix[m + 4], layout.matrix[m + 5])
+    if not layout.enter(s) then return
+    if scene.kind[s] == .Rect then host.fillBox(scene.w[s], scene.h[s], scene.detail[s], scene.color[s], opacity)
+    if scene.kind[s] == .Text then host.drawText(scene.body(s), scene.detail[s], scene.color[s], opacity)
 }

@@ -26,8 +26,11 @@ const FITTED is "root \{
 \}"
 
 function numbersOf(^s :: Scene, n :: int) returns float[] {
-    var out is @slice(s.matrix, n * 6, 6)
-    each v in [s.x[n], s.y[n], s.w[n], s.h[n], s.radius[n], s.text_size[n]] {
+    var out :: float[] is []
+    for k while k < 6 do k += 1 {
+        @push(out, s.matrixAt(n, k))
+    }
+    each v in [s.x[n], s.y[n], s.w[n], s.h[n], s.detail[n]] {
         @push(out, v)
     }
     return out
@@ -65,10 +68,10 @@ function resizing() {
 
     const bar is moved.find(DESKTOP, "bar")
     @assert(moved.w[bar] == 640.0 and moved.h[bar] == 10.0, "the last size counts: {moved.w[bar]} x {moved.h[bar]}")
-    @assert(moved.text_size[moved.find(DESKTOP, "big")] == 4096.0, "a text size stays in range")
+    @assert(moved.detail[moved.find(DESKTOP, "big")] == 4096.0, "a text size stays in range")
     const taken is moved.find(DESKTOP, "taken")
     @assert(moved.w[taken] == 30.0 and moved.h[taken] == 40.0 and moved.x[taken] == 7.0, "a changed number stays")
-    @assert(moved.matrix[moved.find(DESKTOP, "held") * 6 + 4] == 5.0, "a changed matrix stays")
+    @assert(moved.matrixAt(moved.find(DESKTOP, "held"), 4) == 5.0, "a changed matrix stays")
     @assert(moved.body(moved.find(DESKTOP, "added")) == "mine", "added nodes stay")
     @assert(not moved.touched[moved.find(DESKTOP, "free")], "a node that follows nothing is left alone")
 
@@ -95,7 +98,7 @@ public function run() {
 \}", 800, 600)
     @assert(doc.error == "", doc.error)
     @assert(s.w[doc.desktop] == 800.0 and s.h[doc.desktop] == 600.0, "variables")
-    @assert(s.fill[doc.desktop] == 16909060, "color")
+    @assert(s.color[doc.desktop] == 16909060, "color")
     @assert(doc.apps == 2, "apps are numbered")
     @assert(s.first[doc.root] == doc.desktop, "the desktop is below the apps")
     const mine is s.find(DESKTOP, "t")

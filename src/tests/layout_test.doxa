@@ -20,11 +20,12 @@ public function expectFresh(^scene :: Scene, ^kept :: Layout, root :: int, w :: 
     fresh.update(^scene, root, w, h)
     for s while s < scene.slots() do s += 1 {
         @assert(same(four(kept.box, s), four(fresh.box, s)), "{what}: box of {s} is {four(kept.box, s)}, not {four(fresh.box, s)}")
-        @assert(same(four(kept.inside, s), four(fresh.inside, s)), "{what}: inside of {s} is {four(kept.inside, s)}, not {four(fresh.inside, s)}")
-        @assert(same(four(kept.reach, s), four(fresh.reach, s)), "{what}: reach of {s} is {four(kept.reach, s)}, not {four(fresh.reach, s)}")
+        @assert(same(kept.insideOf(^scene, s), fresh.insideOf(^scene, s)), "{what}: inside of {s} is {kept.insideOf(^scene, s)}, not {fresh.insideOf(^scene, s)}")
+        @assert(same(kept.reachOf(^scene, s), fresh.reachOf(^scene, s)), "{what}: reach of {s} is {kept.reachOf(^scene, s)}, not {fresh.reachOf(^scene, s)}")
         expectChunks(^scene, ^kept, s, what)
-        if fresh.reach[s * 4 + 2] > fresh.reach[s * 4] then {
-            @assert(same(@slice(kept.matrix, s * 6, 6), @slice(fresh.matrix, s * 6, 6)), "{what}: matrix of {s}")
+        const seen is fresh.reachOf(^scene, s)
+        if seen[2] > seen[0] then {
+            @assert(same(kept.world(s), fresh.world(s)), "{what}: matrix of {s}")
         }
     }
 }
@@ -47,7 +48,7 @@ function expectChunks(^scene :: Scene, ^kept :: Layout, p :: int, what :: string
         var y1 is 0.0
         for i while i < scene.chunk_count[c] do i += 1 {
             @assert(scene.chunk[child] == c, "{what}: {child} is in chunk {scene.chunk[child]}, not {c}")
-            const r is four(kept.reach, child)
+            const r is kept.reachOf(^scene, child)
             if r[2] > r[0] then {
                 if r[0] < x0 then x0 is r[0]
                 if r[1] < y0 then y0 is r[1]
@@ -59,7 +60,7 @@ function expectChunks(^scene :: Scene, ^kept :: Layout, p :: int, what :: string
         }
         const wanted is if x1 > x0 then [x0, y0, x1, y1] else [0.0, 0.0, 0.0, 0.0]
         # A hidden list's chunks wait until it is shown.
-        const seen is kept.inside[p * 4 + 2] > kept.inside[p * 4]
+        const seen is kept.holds(^scene, p)
         @assert(not (seen and kept.stale[c]), "{what}: chunk {c} is stale but shown")
         @assert(kept.stale[c] or same(four(kept.span, c), wanted), "{what}: chunk {c} spans {four(kept.span, c)}, not {wanted}")
         before is c
@@ -78,7 +79,7 @@ function expectChunks(^scene :: Scene, ^kept :: Layout, p :: int, what :: string
 
 # The slow way to find what is under a point, to check the quick one.
 function hitSlowly(^scene :: Scene, ^l :: Layout, s :: int, px :: float, py :: float) returns int {
-    var c is scene.last[s]
+    var c is scene.last(s)
     while c != NONE {
         const b is c * 4
         if px >= l.box[b] and py >= l.box[b + 1] and px < l.box[b + 2] and py < l.box[b + 3] then return c
@@ -190,21 +191,21 @@ function groups() {
 
     var l is Layout.new()
     step(^s, ^l, root)
-    const clip is four(l.inside, pane)
+    const clip is l.insideOf(^s, pane)
     @assert(same(clip, [50.0, 30.0, 60.0, 40.0]), "clip bounds: {clip}")
-    const layer is four(l.reach, outer)
+    const layer is l.reachOf(^s, outer)
     @assert(same(layer, [20.0, 20.0, 60.0, 60.0]), "layer bounds: {layer}")
 
     # everything inside is clipped away
     s.setPosition(inner, 100.0, 100.0)
     step(^s, ^l, root)
-    const none is four(l.inside, pane)
+    const none is l.insideOf(^s, pane)
     @assert(same(none, [0.0, 0.0, 0.0, 0.0]), "empty clip bounds: {none}")
 
     # a node that goes to another parent leaves the first one's bounds
     s.insert(root, pane, -1)
     step(^s, ^l, root)
-    const left is four(l.reach, outer)
+    const left is l.reachOf(^s, outer)
     @assert(same(left, [0.0, 0.0, 0.0, 0.0]), "bounds after losing a child: {left}")
 
     # its slot is used again somewhere else before the next frame

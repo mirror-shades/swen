@@ -65,14 +65,18 @@ public struct Scene {
 
     public parent :: int[],
     public first :: int[],
-    public last :: int[],
     public prev :: int[],
     public next :: int[],
 
-    # How many children, and which chunk of its parent's children a node is in,
-    # or NONE. A long list of children is cut into chunks of neighbours, so that
+    # Which row of the tables for parents a node has, or NONE if it never had a
+    # child: its last child and how many there are. The layout has such a table too.
+    public family :: int[],
+    family_last :: int[],
+    family_kids :: int[],
+    free_families :: int[],
+
+    # Which chunk of its parent's children a node is in, or NONE. A long list of children is cut into chunks of neighbours, so that
     # whole runs of it can be skipped.
-    kids :: int[],
     public chunk :: int[],
 
     # Per chunk: whose children, or NONE for an unused chunk; the first of them
@@ -91,15 +95,17 @@ public struct Scene {
     public y :: float[],
     public w :: float[],
     public h :: float[],
-    # Six per node: a, b, c, d, e, f, with x' = a*x + c*y + e, y' = b*x + d*y + f.
+    # Which row of `matrix` a node has, or NONE if it only has a position. Six
+    # per row: a, b, c, d, e, f, with x' = a*x + c*y + e, y' = b*x + d*y + f.
+    public turn :: int[],
     public matrix :: float[],
+    free_turns :: int[],
     public opacity :: float[],
-    public radius :: float[],
+    # The radius of a box's corners, or the size of a text's letters.
+    public detail :: float[],
     public z :: int[],
     # 0xRRGGBBAA
-    public fill :: int[],
-    public ink :: int[],
-    public text_size :: float[],
+    public color :: int[],
     public visible :: tetra[],
     public clip :: tetra[],
     public hittable :: tetra[],
@@ -157,14 +163,14 @@ public struct Scene {
         var pool :: TextPool
         return $Scene {
             kind is [], owner is [], generation is [],
-            parent is [], first is [], last is [], prev is [], next is [],
-            kids is [], chunk is [],
+            parent is [], first is [], prev is [], next is [],
+            family is [], family_last is [], family_kids is [], free_families is [], chunk is [],
             chunk_owner is [], chunk_first is [], chunk_count is [],
             chunk_prev is [], chunk_next is [], chunk_altered is [],
             altered is [], free_chunk is NONE,
-            x is [], y is [], w is [], h is [], matrix is [],
-            opacity is [], radius is [], z is [],
-            fill is [], ink is [], text_size is [],
+            x is [], y is [], w is [], h is [], turn is [], matrix is [], free_turns is [],
+            opacity is [], detail is [], z is [],
+            color is [],
             visible is [], clip is [], hittable is [],
             follows is [], stacked is [], touched is [], moved is [], lonely is [], tinted is [],
             changed is [], bereft is [], recoloured is [], unmeasured is [],
@@ -211,16 +217,14 @@ public struct Scene {
 
     method copyTo(^other :: Scene, s :: int, parent :: int) returns int {
         const n is other.create(this.kind[s], this.owner[s])
-        const m is s * 6
         other.setPosition(n, this.x[s], this.y[s])
         other.setSize(n, this.w[s], this.h[s])
-        other.setMatrix(n, this.matrix[m], this.matrix[m + 1], this.matrix[m + 2], this.matrix[m + 3], this.matrix[m + 4], this.matrix[m + 5])
+        const m is this.turn[s] * 6
+        if m >= 0 then other.setMatrix(n, this.matrix[m], this.matrix[m + 1], this.matrix[m + 2], this.matrix[m + 3], this.matrix[m + 4], this.matrix[m + 5])
         other.setOpacity(n, this.opacity[s])
-        other.setRadius(n, this.radius[s])
         other.setZ(n, this.z[s])
-        other.setFill(n, this.fill[s])
-        other.setInk(n, this.ink[s])
-        other.setTextSize(n, this.text_size[s])
+        other.color[n] is this.color[s]
+        other.detail[n] is this.detail[s]
         other.setVisible(n, this.visible[s])
         other.setClip(n, this.clip[s])
         other.setHittable(n, this.hittable[s])
@@ -260,24 +264,19 @@ public struct Scene {
         this.owner[s] is owner
         this.parent[s] is NONE
         this.first[s] is NONE
-        this.last[s] is NONE
         this.prev[s] is NONE
         this.next[s] is NONE
-        this.kids[s] is 0
+        this.family[s] is NONE
         this.chunk[s] is NONE
         this.x[s] is 0.0
         this.y[s] is 0.0
         this.w[s] is 0.0
         this.h[s] is 0.0
-        for i while i < 6 do i += 1 {
-            this.matrix[s * 6 + i] is if i == 0 or i == 3 then 1.0 else 0.0
-        }
+        this.turn[s] is NONE
         this.opacity[s] is 1.0
-        this.radius[s] is 0.0
+        this.detail[s] is if kind == .Text then 16.0 else 0.0
         this.z[s] is 0
-        this.fill[s] is 0
-        this.ink[s] is 255
-        this.text_size[s] is 16.0
+        this.color[s] is if kind == .Text then 255 else 0
         this.visible[s] is true
         this.clip[s] is false
         this.hittable[s] is true
@@ -297,24 +296,19 @@ public struct Scene {
         @push(this.generation, 0)
         @push(this.parent, NONE)
         @push(this.first, NONE)
-        @push(this.last, NONE)
         @push(this.prev, NONE)
         @push(this.next, this.free_head)
-        @push(this.kids, 0)
+        @push(this.family, NONE)
         @push(this.chunk, NONE)
         @push(this.x, 0.0)
         @push(this.y, 0.0)
         @push(this.w, 0.0)
         @push(this.h, 0.0)
-        for i while i < 6 do i += 1 {
-            @push(this.matrix, 0.0)
-        }
+        @push(this.turn, NONE)
         @push(this.opacity, 1.0)
-        @push(this.radius, 0.0)
+        @push(this.detail, 0.0)
         @push(this.z, 0)
-        @push(this.fill, 0)
-        @push(this.ink, 0)
-        @push(this.text_size, 0.0)
+        @push(this.color, 0)
         @push(this.visible, true)
         @push(this.clip, false)
         @push(this.hittable, true)
@@ -344,6 +338,36 @@ public struct Scene {
         return false
     }
 
+    # The last child, or NONE.
+    public method last(s :: int) returns int {
+        return if this.family[s] == NONE then NONE else this.family_last[this.family[s]]
+    }
+
+    # Rows ever used in the tables for parents.
+    public method families() returns int {
+        return @length(this.family_last)
+    }
+
+    # Rows ever used in the table of matrices.
+    public method turns() returns int {
+        return @length(this.matrix) // 6
+    }
+
+    method familyOf(s :: int) returns int {
+        if this.family[s] != NONE then return this.family[s]
+        if @length(this.free_families) == 0 then {
+            @push(this.free_families, @length(this.family_last))
+            @push(this.family_last, NONE)
+            @push(this.family_kids, 0)
+        }
+        const row is this.free_families[@length(this.free_families) - 1]
+        @pop(this.free_families)
+        this.family_last[row] is NONE
+        this.family_kids[row] is 0
+        this.family[s] is row
+        return row
+    }
+
     # Puts `child` before the parent's child number `index`; past the end, or
     # with a negative index, last. False if that would make a cycle.
     public method insert(parent :: int, child :: int, index :: int) returns tetra {
@@ -357,14 +381,15 @@ public struct Scene {
                 before is this.next[before]
             }
         }
-        const after is if before == NONE then this.last[parent] else this.prev[before]
+        const row is this.familyOf(parent)
+        const after is if before == NONE then this.family_last[row] else this.prev[before]
 
         this.parent[child] is parent
         this.next[child] is before
         this.prev[child] is after
         if after == NONE then this.first[parent] is child else this.next[after] is child
-        if before == NONE then this.last[parent] is child else this.prev[before] is child
-        this.kids[parent] += 1
+        if before == NONE then this.family_last[row] is child else this.prev[before] is child
+        this.family_kids[row] += 1
         this.enlist(parent, child)
         if this.z[child] != 0 then this.stacked[parent] is true
         this.move(child)
@@ -377,8 +402,8 @@ public struct Scene {
         const before is this.prev[s]
         const after is this.next[s]
         if before == NONE then this.first[p] is after else this.next[before] is after
-        if after == NONE then this.last[p] is before else this.prev[after] is before
-        this.kids[p] -= 1
+        if after == NONE then this.family_last[this.family[p]] is before else this.prev[after] is before
+        this.family_kids[this.family[p]] -= 1
         this.unlist(s, after)
         this.parent[s] is NONE
         this.prev[s] is NONE
@@ -409,6 +434,10 @@ public struct Scene {
             this.release(c)
             c is following
         }
+        if this.family[s] != NONE then @push(this.free_families, this.family[s])
+        this.family[s] is NONE
+        if this.turn[s] != NONE then @push(this.free_turns, this.turn[s])
+        this.turn[s] is NONE
         this.setId(s, "")
         this.writeText(s, s * 2, "")
         this.charge(this.owner[s], -1, 0)
@@ -440,7 +469,7 @@ public struct Scene {
         const neighbour is if before != NONE then before else after
         const c is if neighbour == NONE then NONE else this.chunk[neighbour]
         if c == NONE then {
-            if this.kids[parent] > CHUNK then this.cutUp(parent)
+            if this.family_kids[this.family[parent]] > CHUNK then this.cutUp(parent)
             return
         }
         # Children mostly arrive at the end: leave full chunks behind them.
@@ -777,8 +806,8 @@ public struct Scene {
     }
 
     public method setTextSize(s :: int, size :: float) {
-        if this.text_size[s] == size then return
-        this.text_size[s] is size
+        if this.kind[s] != .Text or this.detail[s] == size then return
+        this.detail[s] is size
         this.unmeasured[s] is true
         this.reshape(s)
     }
@@ -805,7 +834,17 @@ public struct Scene {
     }
 
     public method setMatrix(s :: int, a :: float, b :: float, c :: float, d :: float, e :: float, f :: float) {
-        const m is s * 6
+        if this.turn[s] == NONE then {
+            if @length(this.free_turns) == 0 then {
+                @push(this.free_turns, this.turns())
+                for i while i < 6 do i += 1 {
+                    @push(this.matrix, 0.0)
+                }
+            }
+            this.turn[s] is this.free_turns[@length(this.free_turns) - 1]
+            @pop(this.free_turns)
+        }
+        const m is this.turn[s] * 6
         this.matrix[m] is a
         this.matrix[m + 1] is b
         this.matrix[m + 2] is c
@@ -815,15 +854,22 @@ public struct Scene {
         this.move(s)
     }
 
+    # One number of a node's matrix.
+    public method matrixAt(s :: int, k :: int) returns float {
+        if this.turn[s] == NONE then return if k == 0 or k == 3 then 1.0 else 0.0
+        return this.matrix[this.turn[s] * 6 + k]
+    }
+
+    # The color of a box. A text has `setInk`, and each leaves the other's nodes alone.
     public method setFill(s :: int, color :: int) {
-        if this.fill[s] == color then return
-        this.fill[s] is color
+        if this.kind[s] == .Text or this.color[s] == color then return
+        this.color[s] is color
         this.tint(s)
     }
 
     public method setInk(s :: int, color :: int) {
-        if this.ink[s] == color then return
-        this.ink[s] is color
+        if this.kind[s] != .Text or this.color[s] == color then return
+        this.color[s] is color
         this.tint(s)
     }
 
@@ -834,8 +880,8 @@ public struct Scene {
     }
 
     public method setRadius(s :: int, radius :: float) {
-        if this.radius[s] == radius then return
-        this.radius[s] is radius
+        if this.kind[s] == .Text or this.detail[s] == radius then return
+        this.detail[s] is radius
         this.reshape(s)
     }
 
@@ -879,16 +925,15 @@ public struct Scene {
     }
 
     method fit(s :: int, width :: float, height :: float) {
-        const m is s * 6
         this.setPosition(s, this.fitted(s, X, this.x[s], width, height), this.fitted(s, Y, this.y[s], width, height))
         this.setSize(s, this.fitted(s, WIDTH, this.w[s], width, height), this.fitted(s, HEIGHT, this.h[s], width, height))
-        this.setRadius(s, this.fitted(s, RADIUS, this.radius[s], width, height))
-        const size is this.fitted(s, TEXT_SIZE, this.text_size[s], width, height)
+        this.setRadius(s, this.fitted(s, RADIUS, this.detail[s], width, height))
+        const size is this.fitted(s, TEXT_SIZE, this.detail[s], width, height)
         this.setTextSize(s, if size > MAX_TEXT_SIZE then MAX_TEXT_SIZE else size)
         if this.follows[s] // digitPlace(MATRIX) > 0 then {
             var v :: float[] is []
             for k while k < 6 do k += 1 {
-                @push(v, this.fitted(s, MATRIX + k, this.matrix[m + k], width, height))
+                @push(v, this.fitted(s, MATRIX + k, this.matrixAt(s, k), width, height))
             }
             this.setMatrix(s, v[0], v[1], v[2], v[3], v[4], v[5])
         }
