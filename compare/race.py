@@ -16,17 +16,33 @@ last is painted, for `ms` milliseconds:
   round    the same, with rounded corners
   clear    the same, half transparent
   pile     100 half transparent boxes of 640x360 over each other change colour
+and, with --cases=more:
+  spread   20 boxes far apart change colour
+  under    every word changes, below something opaque that covers the window
+  tabs     the whole grid is hidden, and shown again
+  fade     the whole grid changes its opacity
+  log      40 lines of 140 letters move up by one, and nothing else is there
+  tick     as word, but 60 times a second, so that the processor rests between
+  flood    as drag, 1000 steps a second, and nobody waits for them to be shown
+  idle     nothing happens for a second
+
+With --check nothing is timed: every case makes three changes, and the pictures are
+compared, as a program that shows something else has not done the same work. This
+needs PIL.
 
 Swen is measured twice: drawing by itself, and as an app in its own process next
 to a running Swen, where both processes count. Everything draws on the CPU into
 an off-screen X server. CPU time is what the kernel counts, the X server's
 included; the time of a change is by the clock, measured in the program.
 """
-import json, os, signal, statistics, subprocess, sys, tempfile, time
+import json, os, signal, statistics, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "bin")
 CASES = ["word", "drag", "scroll", "churn", "words", "colours", "round", "clear", "pile"]
+MORE = ["spread", "under", "tabs", "fade", "log", "tick", "flood", "idle"]
+# In these an app sets the pace, and Qt may gather changes as it does by default.
+PACED = ["tick", "flood", "idle"]
 
 
 def option(name, default):
@@ -58,7 +74,12 @@ def markup(path, count):
         for i in range(count):
             f.write(f"rect {{ id {i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({i % 16 * 12}, 90, 120, 255) "
                     f'nodes [ text {{ id {100000 + i} position (0, 5) text_size 12 color (255, 255, 255, 255) body "n {i}" }} ] }}\n')
-        f.write('] } rect { id 300001 size (60, 24) background (220, 160, 40, 255) nodes [ text { position (0, 5) text_size 12 color (255, 255, 255, 255) body "drag" } ] } ] }')
+        f.write('] } rect { id 300001 size (60, 24) background (220, 160, 40, 255) nodes [ text { position (0, 5) text_size 12 color (255, 255, 255, 255) body "drag" } ] }'
+                ' rect { id 300002 size (1280, 720) visible false background (90, 90, 90, 255) }'
+                ' rect { id 300003 size (1280, 720) visible false background (24, 26, 30, 255) nodes [')
+        for i in range(40):
+            f.write(f' text {{ id {310000 + i} position (8, {i * 18}) text_size 14 color (210, 210, 210, 255) }}')
+        f.write(' ] } ] }')
 
 
 def pinned(command):
@@ -67,6 +88,16 @@ def pinned(command):
 
 
 def run(name, count, ms, cases, env, server, tmp, shots):
+    # Each kind of case in a new process, as some leave the boxes changed.
+    out, groups = {}, (CASES, [c for c in MORE if c not in PACED], PACED)
+    for some in ([c for c in cases if c in group] for group in groups):
+        if some:
+            own = {k: v for k, v in env.items() if k != "QT_QPA_UPDATE_IDLE_TIME" or some[0] not in PACED}
+            out.update(run_some(name, count, ms, some, own, server, tmp, shots))
+    return out
+
+
+def run_some(name, count, ms, cases, env, server, tmp, shots):
     env, beside = dict(env), None
     if name == "Swen app":
         with open(tmp + "/desk.swen", "w") as f:
@@ -84,6 +115,9 @@ def run(name, count, ms, cases, env, server, tmp, shots):
     p = subprocess.Popen(pinned(command), env=env, stdout=subprocess.PIPE, text=True, bufsize=1)
     pids = [p.pid] + ([beside.pid] if beside else [])
     out, began = {}, None
+    # A program that waits for a frame that never comes is stopped.
+    limit = threading.Timer(60 + len(cases) * (5 + ms / 500), p.kill)
+    limit.start()
     try:
         for line in p.stdout:
             what, *rest = line.split()
@@ -92,20 +126,23 @@ def run(name, count, ms, cases, env, server, tmp, shots):
                 out["start"] = {"cpu": sum(map(cpu, pids)) * 1e3, "mb": sum(map(memory, pids))}
             elif what == "start":
                 began = sum(map(cpu, pids)), cpu(server)
+            elif what == "frames":
+                shown = int(rest[0])
             elif what == "end":
                 time.sleep(0.12)  # for the X server to finish
                 own, there = sum(map(cpu, pids)) - began[0], cpu(server) - began[1]
                 took = sorted(int(t) / 1e3 for t in rest[1:])
                 n = len(took)
                 out[rest[0]] = {"cpu": own * 1e3 / n, "server": there * 1e3 / n, "median": took[n // 2],
-                                "p99": took[min(n - 1, n * 99 // 100)], "most": took[-1], "frames": n,
+                                "p99": took[min(n - 1, n * 99 // 100)], "most": took[-1], "frames": n, "shown": shown,
                                 "mb": sum(map(memory, pids))}
                 if shots:
                     from PIL import ImageGrab
                     ImageGrab.grab(xdisplay=env["DISPLAY"]).convert("RGB").save(f"{shots}/{name.replace(' ', '')}-{rest[0]}.png")
         if p.wait() or len(out) != len(cases) + 1:
-            sys.exit(f"{name} failed")
+            sys.exit(f"{name} failed after {', '.join(out) or 'nothing'}")
     finally:
+        limit.cancel()
         p.kill()
         if beside:
             beside.terminate()
@@ -113,13 +150,36 @@ def run(name, count, ms, cases, env, server, tmp, shots):
     return out
 
 
+def compare_pictures(shots, names, cases):
+    """Prints how far each program's pictures are from those of the first: the largest
+    difference in red, green or blue, averaged over blocks of 16x16 pixels, as letters
+    are smoothed a little differently everywhere. The lines of the log differ more, as
+    their letters are set about 1% wider in Swen."""
+    from PIL import Image, ImageChops
+    block = lambda name, case: Image.open(f"{shots}/{name.replace(' ', '')}-{case}.png").resize((80, 45), Image.BOX)
+    print(f"largest difference from {names[0]}, of 255")
+    wrong = 0
+    for case in cases:
+        off = [max(most for _, most in ImageChops.difference(block(names[0], case), block(n, case)).getextrema()) for n in names[1:]]
+        bad = [v > (45 if case == "log" else 16) for v in off]
+        wrong += sum(bad)
+        print(f"{case:10}" + "".join(f"{n} {v}{' WRONG' if b else ''}".rjust(26) for n, v, b in zip(names[1:], off, bad)))
+    return wrong
+
+
 def main():
     # So that the programs it started are stopped with it.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     count = next((int(a) for a in sys.argv[1:] if a.isdigit()), 500)
     rounds, ms = int(option("rounds", 3)), int(option("ms", 350))
-    cases, shots = option("cases", ",".join(CASES)).split(","), option("shots", None)
+    cases, shots = option("cases", ",".join(CASES)), option("shots", None)
+    cases = {"more": MORE, "all": CASES + MORE}.get(cases) or cases.split(",")
+    if unknown := set(cases) - set(CASES + MORE):
+        sys.exit(f"no such case: {', '.join(unknown)}")
     names = option("only", "Swen,Swen app,Qt Widgets,Qt Quick").split(",")
+    check = "--check" in sys.argv
+    if check:
+        rounds, ms = 1, 0
     if "--no-build" not in sys.argv:
         build()
     r, w = os.pipe()
@@ -132,6 +192,7 @@ def main():
         env.update(DISPLAY=display, XDG_RUNTIME_DIR=tmp, QT_QPA_PLATFORM="xcb", QT_QPA_PLATFORMTHEME="", QT_LOGGING_RULES="*=false",
                    QSG_RENDER_LOOP="basic", QT_QPA_UPDATE_IDLE_TIME="0", SDL_VIDEODRIVER="x11", SDL_FRAMEBUFFER_ACCELERATION="0")
         markup(f"{tmp}/{count}.swen", count)
+        shots = shots or (tmp if check else None)
         got = {n: [] for n in names}
         try:
             for turn in range(rounds):
@@ -141,6 +202,8 @@ def main():
         finally:
             server.terminate()
             server.wait()
+        if check:
+            sys.exit(compare_pictures(shots, names, cases))
     middle = lambda n, case, k: statistics.median(g[case][k] for g in got[n])
     print(f"\n{count} boxes, medians of {rounds} runs\n{'':10}" + "".join(f"{n:>26}" for n in names))
     print(f"{'start':10}" + "".join(f"{middle(n, 'start', 'cpu'):12.0f} ms {middle(n, 'start', 'mb'):7.0f} MB" for n in names))
@@ -153,9 +216,13 @@ def main():
         print(row)
         if ms >= 5000:
             print(" " * 10 + "".join(f"{middle(n, case, 'frames'):.0f} changes, {middle(n, 'start', 'mb'):.1f} -> {middle(n, case, 'mb'):.1f} MB".rjust(26) for n in names))
-        print(" " * 10 + "".join(f"{middle(n, case, 'median'):.2f} / {middle(n, case, 'p99'):.2f} / {max(g[case]['most'] for g in got[n]):.1f}".rjust(26) for n in names))
+        if case == "flood":
+            print(" " * 10 + "".join(f"{middle(n, case, 'frames'):.0f} changes, {middle(n, case, 'shown'):.0f} frames".rjust(26) for n in names))
+        elif case != "idle":
+            print(" " * 10 + "".join(f"{middle(n, case, 'median'):.2f} / {middle(n, case, 'p99'):.2f} / {max(g[case]['most'] for g in got[n]):.1f}".rjust(26) for n in names))
     if option("json", None):
         json.dump({"count": count, "got": got}, open(option("json", None), "w"))
 
 
-main()
+if __name__ == "__main__":
+    main()

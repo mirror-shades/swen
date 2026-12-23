@@ -44,7 +44,7 @@ order of the three stayed the same for changing one word.
 
 - **Swen has the cheapest small and big changes at every size here.** The recolouring
   figures for Qt are too high in big scenes: each label asks for its own repaint. The
-  detailed comparison below does it better, and there Qt is ahead with 50,000 boxes.
+  race below gives it the fastest way, and there Swen is 7-35% cheaper.
 - **Keeping positions mattered most in big scenes.** Following one changed word among
   10,000 boxes takes about 3 us. Laying everything out took 18,264 us. The kept
   positions cost about 7 MB with 10,000 boxes.
@@ -58,46 +58,114 @@ order of the three stayed the same for changing one word.
 
 ## Swen and Qt, 2026-12-23
 
-`compare/race.py`, on a quiet machine (4-7% busy), after bulk changes were made cheaper.
-CPU time in milliseconds per change, the X server's included; medians of five runs, or
-of three with 50,000 boxes. What is raced is explained in the next section.
+`compare/race.py` on a quiet machine (3-8% busy). CPU time in milliseconds per change, the
+X server's included; medians of five runs. *As an app* is an app in its own process, with
+both processes counted. The cheapest is bold. All four programs were checked to show the
+same picture in every case.
 
-| Change | 500: Swen | as an app | Widgets | 5,000: Swen | as an app | Widgets |
-| --- | --- | --- | --- | --- | --- | --- |
-| One word | 0.04 | 0.07 | 0.05 | 0.04 | 0.08 | 0.21 |
-| One box dragged | 0.05 | 0.09 | 0.10 | 0.05 | 0.09 | 0.41 |
-| Scrolled | 5.9 | 5.9 | 11.9 | 8.3 | 8.6 | 15.1 |
-| 20 replaced | 0.63 | 0.69 | 1.7 | 0.63 | 0.67 | 12.0 |
-| Every visible word | 6.8 | 6.7 | 10.7 | 6.6 | 6.6 | 11.4 |
-| Every color | 5.3 | 5.4 | 10.9 | 7.0 | 7.2 | 12.1 |
-| Every color, rounded | 10.0 | 9.8 | 11.1 | 11.4 | 11.4 | 12.9 |
-| Every color, half transparent | 5.8 | 6.0 | 8.1 | 7.5 | 7.7 | 10.1 |
-| Pile of large see-through boxes | 13.3 | 13.5 | 18.9 | 13.9 | 13.6 | 22.0 |
-| Memory | 15 MB | 18 MB | 28 MB | 30 MB | 33 MB | 33 MB |
+### Nine common changes
+
+| Change | 500: Swen | as an app | Widgets | Quick | 5,000: Swen | as an app | Widgets | Quick |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| One word | **0.04** | 0.07 | **0.04** | 1.0 | **0.04** | 0.07 | 0.17 | 48.4 |
+| One box dragged | **0.05** | 0.08 | 0.08 | 0.64 | **0.05** | 0.08 | 0.30 | 49.9 |
+| Scrolled | **4.8** | 5.0 | 10.6 | 16.5 | **6.4** | 6.5 | 13.1 | 109 |
+| 20 boxes replaced | **0.53** | 0.59 | 1.6 | 2.2 | **0.55** | 0.57 | 10.6 | 47.6 |
+| Every visible word | **5.3** | 6.1 | 6.7 | 12.7 | **5.5** | 5.7 | 7.3 | 65.2 |
+| Every color | **4.6** | 5.0 | 6.8 | 9.4 | **5.2** | 5.5 | 7.9 | 82.7 |
+| Every color, rounded | **8.6** | 9.1 | 9.7 | 14.1 | **9.2** | 9.5 | 11.0 | 52.3 |
+| Every color, half transparent | **4.9** | 5.3 | 7.2 | 11.4 | **5.7** | 5.8 | 8.8 | 25.4 |
+| Pile of large see-through boxes | **10.9** | 12.1 | 15.0 | 11.9 | 11.1 | **11.0** | 16.7 | 14.5 |
+| Start | 45 | 53 | 42 | 86 | 134 | 140 | 89 | 417 |
+| Memory, MB | 15 | 19 | 28 | 41 | 23 | 27 | 33 | 77 |
+
+An app may have 20,000 nodes, so with 50,000 boxes Swen can only be raced by itself. Qt Quick
+did not finish in 50 seconds the day before. Medians of two runs:
 
 | 50,000 boxes | Swen | Widgets |
 | --- | --- | --- |
-| One word | 0.05 | 3.3 |
-| One box dragged | 0.06 | 4.2 |
-| Scrolled | 26 | 25 |
-| 20 replaced | 0.66 | 91 |
-| Every visible word | 6.2 | 14.3 |
-| **Every color** | **21.5** | **17.7** |
-| **Every color, rounded** | **26.8** | **18.7** |
-| **Every color, half transparent** | **21.6** | **15.9** |
-| Pile of large see-through boxes | 14.7 | 23.3 |
-| **Memory** | **157 MB** | **74 MB** |
+| One word | **0.05** | 2.9 |
+| One box dragged | **0.06** | 3.5 |
+| Scrolled | **16.0** | 22.3 |
+| 20 boxes replaced | **0.57** | 83.5 |
+| Every visible word | **5.3** | 10.1 |
+| Every color | **11.5** | 13.2 |
+| Every color, rounded | **15.3** | 16.5 |
+| Every color, half transparent | **11.6** | 13.9 |
+| Pile of large see-through boxes | **10.8** | 20.6 |
+| Start | 1,066 | 2,625 |
+| Memory, MB | 70 | 75 |
 
-- **Where Qt Widgets still wins:** recoloring all of 50,000 boxes, by 20-45%; memory at
-  50,000; one word at 500 boxes against an app in its own process; and the time to start
-  with up to 5,000 boxes. Scrolling 50,000 is a tie.
-- **Rounded boxes are the closest of the large changes** at 500 and 5,000, about 10% apart.
+**Swen by itself is the cheapest in all of them,** level with Qt Widgets for one word among
+500 boxes. The closest after that are the pile against Qt Quick, 8% cheaper, and rounded
+boxes against Qt Widgets, 11% cheaper with 500 and 7% with 50,000.
 
-Qt Quick was not raced again; its figures below are from the day before.
+### Eight more
+
+`--cases=more`; medians of three runs, five for the lines of text, and two for the last three
+rows.
+
+| Change | 500: Swen | as an app | Widgets | Quick | 5,000: Swen | as an app | Widgets |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 boxes far apart change color | 3.9 | 4.0 | **0.33** | 1.2 | 3.9 | 4.1 | **2.0** |
+| Every word, under something opaque | 5.5 | 5.6 | **0.09** | 5.4 | 5.6 | 5.8 | **0.10** |
+| 40 lines of 140 letters move up | 4.5 | 4.8 | **4.1** | 5.2 | | | |
+| Everything hidden, and shown again | **3.6** | **3.6** | 9.1 | 7.1 | **4.5** | **4.5** | 78.8 |
+| Everything fades | **6.3** | 6.5 | 8.2 | 13.7 | **7.6** | 7.8 | 86.9 |
+| One word, 60 times a second | **0.18** | 0.27 | 0.26 | 1.4 | | | |
+| Dragged, 1,000 steps a second | **0.10** | 0.13 | 0.16 | 0.14 | | | |
+| Nothing, for a second | **0.37** | 0.46 | 0.39 | 0.49 | | | |
+
+### Ten apps at once
+
+`compare/together.py`: ten apps of 500 boxes, each as large as the window. One Swen serves
+them all, while every Qt program brings its own copy of everything.
+
+| | Swen | Qt Widgets |
+| --- | --- | --- |
+| Memory | **55 MB** | 159 MB |
+| CPU time to start them | **212 ms** | 439 ms |
+| A word in each, 60 times a second | **82 ms a second** | 122 ms a second |
+| Nothing | under 1 ms a second | under 1 ms a second |
+
+### Where Qt wins
+
+- **Changes far apart.** Swen keeps at most 8 damaged rectangles. After that they merge into
+  ones that cover the window, and everything is drawn. With the trials of
+  [efficiency.md](./efficiency.md) it takes 0.14 ms, less than half of what Qt does.
+- **Changes under something opaque.** Qt paints nothing. Swen draws it all, and the cover on
+  top. The plan has a step for it, which is not tried yet and will not be enough by itself.
+- **Long lines of text,** by a little. The letters take Cairo about 1.4 of the 4.5 ms. But
+  Swen fills the window three times, of which one is seen, and then copies it. With the
+  trials it takes 3.4 ms, less than Qt.
+- **The start** with up to 5,000 boxes. With the trials it is 35 ms with 500 and 73 with
+  5,000, less than Qt.
+- **One word from an app in its own process,** when changes follow each other without a pause.
+  At 60 a second it is level.
+
+### Without a pause
+
+While an app replaced 20 boxes 45,833 times in 40 seconds, Swen's own process went from 9,316
+to 9,348 KB in the first 4 seconds and then stayed there. The slowest 1% of large changes
+take up to 2.4 times the median in Swen, and 1.7 times in both Qt programs.
+
+### What was wrong before
+
+In "every word" and "every color", Qt Widgets did not repaint its boxes until this run. To
+spare it 500 repaints the race asked for one of the whole grid, and there Qt leaves out
+children that say they are opaque. It painted the gaps between them, which took it longer
+than the boxes do. Its figures were 12-47% too high, so Swen's lead with 500 boxes was given
+as 41% and 49% and is 21% and 32%. The boxes no longer say that they are opaque in these
+cases. That is the fastest way that is right: if every box repaints itself, a change of
+5,000 takes Qt 47-175 ms.
+
+`compare/race.py --check` compares the pictures, and would have shown it.
 
 ## Swen and Qt in detail
 
-*These figures are from before the work described at the end of this section.*
+*These figures are from before the work described at the end of this section. Those for Qt
+Widgets in "every word" and "every colour" are too high, as explained
+[above](#what-was-wrong-before).*
 
 `doxa run build.doxa -- race`, 2026-12-22, same machine. Each change follows the last
 as fast as it can. CPU time in milliseconds per change, the X server's included, as
@@ -131,7 +199,8 @@ changes.** So those were measured again, 16 times, Swen and Widgets in turn:
 | Half transparent | 0.83 | 0.72-0.98 | 12 of 16 |
 | **Rounded** | 0.98 | 0.81-1.10 | 8 of 16: **a tie** |
 
-Where the app looks cheaper than Swen alone, that is noise too.
+The first two rows are void, as Qt Widgets did not repaint its boxes there. Where the app
+looks cheaper than Swen alone, that is noise too.
 
 5,000 boxes, 4,500 of them out of sight:
 
@@ -201,6 +270,13 @@ Most of the old cost was copying the patch, a struct with three texts and an arr
 time a function returned it. "As patches" is without a message, so an app paid more.
 The race makes its changes this way now, also where Swen draws by itself.
 
+### Colors by number
+
+Nearly half of a recoloring then went on handling each op as if it could be any: nine values
+passed along, and an empty list made for the numbers a color does not have. Colors of
+numbered nodes now have a way of their own, with the same rules. Recoloring 50,000 boxes went
+from 93.9 to 66.6 million instructions.
+
 ## Why Qt is quick
 
 Measured by counting and sampling what Qt runs for one changed word.
@@ -219,8 +295,8 @@ about 28 times cheaper.
 - **The GPU.** All three drew on the CPU, off screen. On a real desktop GTK usually
   uses the GPU. SDL may also show Swen's picture with it, and then puts the whole
   window together again for each change.
-- **Messages.** Swen has no app protocol yet. Its changes come from inside the
-  process, which flatters it.
+- **Messages,** in the comparison with GTK. Swen's changes come from inside the process
+  there, which flatters it. The race has it both ways.
 - **Sharing.** One Swen would serve every app, where each toolkit app pays for its
   own start and memory. That should help Swen, and is not shown here.
 - **Virtual lists.** Real GTK and Qt apps avoid making 10,000 widgets. That size

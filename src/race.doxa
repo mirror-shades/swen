@@ -17,6 +17,11 @@ const SEEN is 500
 const TEXTS is 100000
 const GRID is 300000
 const DRAGGED is 300001
+const COVER is 300002
+const PANEL is 300003
+const LINES is 310000
+const ROWS is 40
+const PROSE is "the quick brown fox jumps over the lazy dog while seven wizards quietly mix black jugs of quartz and five boxing sphinxes judge my vow, then pack a box with liquor jugs and waltz for a bad nymph again"
 
 function least(a :: int, b :: int) returns int {
     return if a < b then a else b
@@ -26,10 +31,15 @@ function colorOf(i :: int, step :: int, alpha :: int) returns int {
     return rgba((i + step) % 16 * 12, 90, 120, alpha)
 }
 
+# One line of the log.
+function lineOf(n :: int) returns string {
+    return "{n}  {@slice(PROSE, n * 7 % 26, 140)}"
+}
+
 function change(name :: string, step :: int, count :: int) {
     const seen is least(count, SEEN)
-    if name == "word" then protocol.setText(TEXTS + step * 7 % seen, "n {1000 + step}")
-    if name == "drag" then protocol.setPosition(DRAGGED, @float(step * 5 % 1200), @float(step * 3 % 680))
+    if name == "word" or name == "tick" then protocol.setText(TEXTS + step * 7 % seen, "n {1000 + step}")
+    if name == "drag" or name == "flood" then protocol.setPosition(DRAGGED, @float(step * 5 % 1200), @float(step * 3 % 680))
     if name == "scroll" then protocol.setPosition(GRID, 0.0, @float(-(step % 100) * 3))
     if name == "churn" then {
         for k while k < 20 do k += 1 {
@@ -38,7 +48,20 @@ function change(name :: string, step :: int, count :: int) {
             protocol.insertChild(GRID, -1, "rect \{ id {i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({(i + step) % 16 * 12}, 90, 120, 255) nodes [ text \{ id {TEXTS + i} position (0, 5) text_size 12 color (255, 255, 255, 255) body \"n {step}\" \} ] \}")
         }
     }
-    if name == "words" then {
+    if name == "spread" then {
+        for k while k < 20 do k += 1 {
+            const i is k * seen // 20 + k * 7 % 5
+            protocol.setBackground(i, colorOf(i, step, 255))
+        }
+    }
+    if name == "tabs" then protocol.setVisibility(GRID, step % 2 == 0)
+    if name == "fade" then protocol.setProperty(GRID, "opacity", "0.{step % 8 + 1}")
+    if name == "log" then {
+        for i while i < ROWS do i += 1 {
+            protocol.setText(LINES + i, lineOf(step + i))
+        }
+    }
+    if name == "words" or name == "under" then {
         for i while i < seen do i += 1 {
             protocol.setText(TEXTS + i, "n {1000 + (i + step) % 1000}")
         }
@@ -60,6 +83,10 @@ function change(name :: string, step :: int, count :: int) {
 function before(name :: string, count :: int) {
     protocol.setPosition(GRID, 0.0, 0.0)
     protocol.setPosition(DRAGGED, 0.0, 0.0)
+    protocol.setVisibility(GRID, name != "log")
+    protocol.setProperty(GRID, "opacity", "1")
+    protocol.setVisibility(COVER, name == "under")
+    protocol.setVisibility(PANEL, name == "log")
     if name == "pile" then {
         for i while i < 100 do i += 1 {
             protocol.setSize(i, 640.0, 360.0)
@@ -94,7 +121,9 @@ function show(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, number 
     untilShown(number)
 }
 
-function untilShown(number :: int) {
+# Waits until a change is shown. Gives the number of frames Swen reported meanwhile.
+function untilShown(number :: int) returns int {
+    var seen is 0
     do {
         const kind is wire.receive(0)
         if kind < 0 then @panic("cut off")
@@ -103,10 +132,31 @@ function untilShown(number :: int) {
             @panic(wire.takeText())
         }
         if kind == protocol.SHOWN then {
-            if wire.takeInt() == number then return
+            seen += 1
+            if wire.takeInt() == number then return seen
         }
         if kind == 0 then wire.sleep(-1, -1)
     }
+}
+
+# Takes what Swen has said so far, without waiting for more. Gives the number of
+# frames that were in it.
+function drain() returns int {
+    wire.sleep(-1, 0)
+    var seen is 0
+    var kind is 1
+    while kind > 0 {
+        kind is wire.receive(0)
+        if kind == protocol.SHOWN then seen += 1
+    }
+    return seen
+}
+
+# Microseconds from one change to the next, or 0 for as fast as possible.
+function paceOf(name :: string) returns int {
+    if name == "tick" then return 16667
+    if name == "flood" then return 1000
+    return 0
 }
 
 # Runs one case for `ms`, and prints how long each change took.
@@ -119,18 +169,33 @@ function run(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, ^number 
     clock.sleep(150000)
     clock.mark("start {name}\n")
     clock.sleep(50000)
+    const pace is paceOf(name)
+    const unasked is name == "flood" and not own
+    var shown is 0
     const began is time.monotonic()
     var step is 1
     while step <= 3 or (time.monotonic() - began < ms * 1000000 and step <= 200000) {
         const t is time.monotonic()
-        number += 1
-        start(own, number)
-        change(name, step, count)
-        show(^s, ^layout, root, own, number)
+        if name == "idle" then {
+            if own then clock.sleep(1000000) else wire.sleep(-1, 1000)
+        } else {
+            if unasked then shown += drain()
+            number += 1
+            start(own, number)
+            change(name, step, count)
+            if unasked then wire.finish() else {
+                show(^s, ^layout, root, own, number)
+                shown += 1
+            }
+        }
         @push(out, " {(time.monotonic() - t) // 1000}")
+        const rest is began + step * pace * 1000 - time.monotonic()
+        if pace > 0 and rest > 0 then clock.sleep(rest // 1000)
         step += 1
     }
+    if unasked then shown += untilShown(number)
     @push(out, "\n")
+    clock.mark("frames {shown}\n")
     clock.mark(out)
     clock.sleep(250000)
 }
