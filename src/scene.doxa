@@ -114,11 +114,14 @@ public struct Scene {
     #   touched, listed in `changed`: the node looks different, or is gone
     #   moved: and so may everything under it; always touched as well
     #   lonely, listed in `bereft`: it lost a child
+    #   tinted, listed in `recoloured`: its color changed, which moves nothing
     public touched :: tetra[],
     public moved :: tetra[],
     lonely :: tetra[],
+    tinted :: tetra[],
     public changed :: int[],
     public bereft :: int[],
+    public recoloured :: int[],
     # Set when a text node's size must be measured again.
     public unmeasured :: tetra[],
 
@@ -163,8 +166,8 @@ public struct Scene {
             opacity is [], radius is [], z is [],
             fill is [], ink is [], text_size is [],
             visible is [], clip is [], hittable is [],
-            follows is [], stacked is [], touched is [], moved is [], lonely is [],
-            changed is [], bereft is [], unmeasured is [],
+            follows is [], stacked is [], touched is [], moved is [], lonely is [], tinted is [],
+            changed is [], bereft is [], recoloured is [], unmeasured is [],
             text is pool,
             buckets is [], id_next is [], id_hash is [], ids is 0, number is [],
             account_owner is [], account_nodes is [], account_text is [],
@@ -320,6 +323,7 @@ public struct Scene {
         @push(this.touched, false)
         @push(this.moved, false)
         @push(this.lonely, false)
+        @push(this.tinted, false)
         @push(this.unmeasured, false)
         @push(this.id_next, NONE)
         @push(this.id_hash, 0)
@@ -746,6 +750,14 @@ public struct Scene {
         @push(this.changed, s)
     }
 
+    # For a change that leaves every box as it is.
+    method tint(s :: int) {
+        this.dirty is true
+        if this.tinted[s] then return
+        this.tinted[s] is true
+        @push(this.recoloured, s)
+    }
+
     # For a change that carries over to everything under the node.
     public method move(s :: int) {
         this.moved[s] is true
@@ -806,13 +818,13 @@ public struct Scene {
     public method setFill(s :: int, color :: int) {
         if this.fill[s] == color then return
         this.fill[s] is color
-        this.touch(s)
+        this.tint(s)
     }
 
     public method setInk(s :: int, color :: int) {
         if this.ink[s] == color then return
         this.ink[s] is color
-        this.touch(s)
+        this.tint(s)
     }
 
     public method setOpacity(s :: int, opacity :: float) {
@@ -896,6 +908,10 @@ public struct Scene {
             this.touched[s] is false
             this.moved[s] is false
             @pop(this.changed)
+        }
+        while @length(this.recoloured) > 0 {
+            this.tinted[this.recoloured[@length(this.recoloured) - 1]] is false
+            @pop(this.recoloured)
         }
         while @length(this.altered) > 0 {
             this.chunk_altered[this.altered[@length(this.altered) - 1]] is false

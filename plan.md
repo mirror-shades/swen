@@ -30,8 +30,9 @@
 - [x] Lay out only what changed.
 - [x] Split long flat lists into chunks, so painting can skip most of them.
 - [x] Let a node's id be a number, which is found faster than a text.
-- [ ] Make changing thousands of nodes at once cheaper: less work for those out of
-      sight, and for building the batch.
+- [x] Skip the layout for nodes that only change color.
+- [ ] Make changing thousands of nodes at once cheaper: building the batch, then
+      applying it.
 
 ## Next: apps
 

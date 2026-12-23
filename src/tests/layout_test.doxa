@@ -217,8 +217,53 @@ function groups() {
     @assert(same(damage, [149.0, 149.0, 162.0, 162.0, 0.0, 0.0, 7.0, 7.0]), "old and new place: {damage}")
 }
 
+# A new color repaints just where the node is seen, whatever else happens to it.
+function colours() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const root is s.create(.Container, DESKTOP)
+    const holder is s.create(.Container, DESKTOP)
+    const a is s.create(.Rect, DESKTOP)
+    const far is s.create(.Rect, DESKTOP)
+    s.insert(root, holder, -1)
+    s.insert(holder, a, -1)
+    s.insert(root, far, -1)
+    s.setPosition(a, 10.0, 10.0)
+    s.setSize(a, 20.0, 20.0)
+    s.setPosition(far, 900.0, 10.0)
+    s.setSize(far, 20.0, 20.0)
+    layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+
+    expectColour(^s, ^layout, root, a, 1, [9.0, 9.0, 32.0, 32.0], "in place")
+    @assert(@length(s.recoloured) == 0 and not s.dirty, "settled")
+    expectColour(^s, ^layout, root, far, 1, [], "off the canvas")
+    s.setPosition(holder, 100.0, 0.0)
+    expectColour(^s, ^layout, root, a, 2, [9.0, 9.0, 32.0, 32.0, 109.0, 9.0, 132.0, 32.0], "its parent moved")
+    s.setVisible(holder, false)
+    expectColour(^s, ^layout, root, a, 3, [109.0, 9.0, 132.0, 32.0], "hidden just now")
+    expectColour(^s, ^layout, root, a, 4, [], "hidden before")
+    s.setVisible(holder, true)
+    expectColour(^s, ^layout, root, a, 5, [109.0, 9.0, 132.0, 32.0], "shown again")
+    s.setFill(a, 6)
+    s.remove(a)
+    const gone is layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+    @assert(same(gone, [109.0, 9.0, 132.0, 32.0]), "removed: {gone}")
+    expectFresh(^s, ^layout, root, 200.0, 200.0, "removed")
+}
+
+function expectColour(^s :: Scene, ^layout :: Layout, root :: int, n :: int, color :: int, wanted :: float[], what :: string) {
+    s.setFill(n, color)
+    const damage is layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+    @assert(same(damage, wanted), "{what}: {damage}")
+    expectFresh(^s, ^layout, root, 200.0, 200.0, what)
+}
+
 public function run() {
     groups()
+    colours()
     var s is Scene.new()
     const root is s.create(.Container, DESKTOP)
     const tilt is s.create(.Transform, DESKTOP)

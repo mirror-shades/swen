@@ -131,6 +131,21 @@ Finding a node went from 0.3-0.4 us to 0.02. As much again went on `each p in ba
 which copies every patch; `apply` now goes by index. What is left for a box is mostly
 building its patch (0.7 us) and following the change in the layout (0.4 us).
 
+### Colors without layout
+
+A new color moves nothing, so the layout now only marks the box it has kept. Processor
+instructions for each recolored box, which do not depend on what else is running:
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Building the patch | 4,700 | 4,700 |
+| Applying it | 2,100 | 2,100 |
+| Layout | 3,600-3,800 | 260-350 |
+
+That is a third of the work before painting. The layout took 0.53 us a box and takes
+0.02-0.03. The race against Qt has not been run again since: the computer was busy, and
+two copies of the same program differed by up to twice.
+
 ## Why Qt is quick
 
 Measured by counting and sampling what Qt runs for one changed word.
