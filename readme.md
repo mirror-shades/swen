@@ -120,6 +120,10 @@ root {
 
 `desktop` and `app` take what `rect` takes. `//` starts a comment.
 
+`$screen_width` and `$screen_height` stand for the size of the window in `size`,
+`position`, `radius`, `matrix` and `text_size`. They follow it when it is resized,
+until a patch sets that value; the rest of the scene stays as it is.
+
 [contract.md](./contract.md) describes the full app contract Swen is working
 towards.
 

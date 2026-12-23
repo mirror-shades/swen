@@ -5,7 +5,7 @@
 # outlive the frame that received it.
 
 module markup from "./markup.doxa"
-import Scene, Kind, NONE, inRange from "./scene.doxa"
+import Scene, Kind, NONE, inRange, X, Y, WIDTH, HEIGHT, MATRIX, FIXED from "./scene.doxa"
 
 public enum Op {
     SetText, SetBackground, SetForeground, SetPosition, SetSize, SetTransform,
@@ -115,17 +115,24 @@ function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
         .SetPosition then {
             if @length(p.numbers) != 2 then return "needs two numbers"
             scene.setPosition(s, p.numbers[0], p.numbers[1])
+            scene.follow(s, X, FIXED)
+            scene.follow(s, Y, FIXED)
         },
         .SetSize then {
             if kind != .Rect and kind != .Container then return "this node has no size to set"
             if @length(p.numbers) != 2 then return "needs two numbers"
             if p.numbers[0] < 0.0 or p.numbers[1] < 0.0 then return "a size cannot be negative"
             scene.setSize(s, p.numbers[0], p.numbers[1])
+            scene.follow(s, WIDTH, FIXED)
+            scene.follow(s, HEIGHT, FIXED)
         },
         .SetTransform then {
             if kind != .Transform then return "not a transform"
             if @length(p.numbers) != 6 then return "needs six numbers"
             scene.setMatrix(s, p.numbers[0], p.numbers[1], p.numbers[2], p.numbers[3], p.numbers[4], p.numbers[5])
+            for k while k < 6 do k += 1 {
+                scene.follow(s, MATRIX + k, FIXED)
+            }
         },
         .SetVisibility then {
             scene.setVisible(s, p.value != 0)

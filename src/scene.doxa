@@ -27,6 +27,20 @@ const GENERATION is 1048576
 # Coordinates, sizes and matrix entries beyond this are refused at the door, so
 # no later arithmetic can overflow.
 public const LIMIT is 1000000.0
+public const MAX_TEXT_SIZE is 4096.0
+
+# The numbers of a node that can follow the size of the screen, and what they can
+# follow. MATRIX is the first of six.
+public const X is 0
+public const Y is 1
+public const WIDTH is 2
+public const HEIGHT is 3
+public const RADIUS is 4
+public const TEXT_SIZE is 5
+public const MATRIX is 6
+public const FIXED is 0
+public const SCREEN_WIDTH is 1
+public const SCREEN_HEIGHT is 2
 
 # The most children in a chunk, and the longest list of children without any.
 const CHUNK is 64
@@ -81,6 +95,9 @@ public struct Scene {
     public clip :: tetra[],
     public hittable :: tetra[],
 
+    # Which numbers follow the screen: one base 3 digit for each, from X up.
+    public follows :: int[],
+
     # Some child has a z, so the children must be sorted to be drawn.
     public stacked :: tetra[],
 
@@ -123,7 +140,7 @@ public struct Scene {
             opacity is [], radius is [], z is [],
             fill is [], ink is [], text_size is [],
             visible is [], clip is [], hittable is [],
-            stacked is [], touched is [], moved is [], lonely is [],
+            follows is [], stacked is [], touched is [], moved is [], lonely is [],
             changed is [], bereft is [], unmeasured is [],
             text is pool,
             buckets is [], id_next is [], id_hash is [], ids is 0,
@@ -178,6 +195,7 @@ public struct Scene {
         other.setVisible(n, this.visible[s])
         other.setClip(n, this.clip[s])
         other.setHittable(n, this.hittable[s])
+        other.follows[n] is this.follows[s]
         other.setBody(n, this.body(s))
         other.setId(n, this.id(s))
         if parent != NONE then other.insert(parent, n, -1)
@@ -235,6 +253,7 @@ public struct Scene {
         this.clip[s] is false
         this.hittable[s] is true
         this.unmeasured[s] is kind == .Text
+        this.follows[s] is 0
         this.stacked[s] is false
         this.live += 1
         this.move(s)
@@ -269,6 +288,7 @@ public struct Scene {
         @push(this.visible, true)
         @push(this.clip, false)
         @push(this.hittable, true)
+        @push(this.follows, 0)
         @push(this.stacked, false)
         @push(this.touched, false)
         @push(this.moved, false)
@@ -683,6 +703,45 @@ public struct Scene {
         this.hittable[s] is hittable
     }
 
+    # Whether a number follows the screen, and which way. Whoever sets such a
+    # number for good says FIXED, or the next resize sets it again.
+    public method follow(s :: int, number :: int, what :: int) {
+        const place is digitPlace(number)
+        const old is this.follows[s] // place % 3
+        this.follows[s] += (what - old) * place
+    }
+
+    # Gives every number that follows the screen its new value. Nothing else in
+    # the scene changes.
+    public method resize(width :: int, height :: int) {
+        for s while s < this.slots() do s += 1 {
+            if this.kind[s] != .Free and this.follows[s] != 0 then this.fit(s, @float(width), @float(height))
+        }
+    }
+
+    method fit(s :: int, width :: float, height :: float) {
+        const m is s * 6
+        this.setPosition(s, this.fitted(s, X, this.x[s], width, height), this.fitted(s, Y, this.y[s], width, height))
+        this.setSize(s, this.fitted(s, WIDTH, this.w[s], width, height), this.fitted(s, HEIGHT, this.h[s], width, height))
+        this.setRadius(s, this.fitted(s, RADIUS, this.radius[s], width, height))
+        const size is this.fitted(s, TEXT_SIZE, this.text_size[s], width, height)
+        this.setTextSize(s, if size > MAX_TEXT_SIZE then MAX_TEXT_SIZE else size)
+        if this.follows[s] // digitPlace(MATRIX) > 0 then {
+            var v :: float[] is []
+            for k while k < 6 do k += 1 {
+                @push(v, this.fitted(s, MATRIX + k, this.matrix[m + k], width, height))
+            }
+            this.setMatrix(s, v[0], v[1], v[2], v[3], v[4], v[5])
+        }
+    }
+
+    method fitted(s :: int, number :: int, value :: float, width :: float, height :: float) returns float {
+        const what is this.follows[s] // digitPlace(number) % 3
+        if what == SCREEN_WIDTH then return width
+        if what == SCREEN_HEIGHT then return height
+        return value
+    }
+
     # Called once a frame has been made from the current state.
     public method settle() {
         while @length(this.changed) > 0 {
@@ -701,6 +760,14 @@ public struct Scene {
         }
         this.dirty is false
     }
+}
+
+function digitPlace(number :: int) returns int {
+    var place is 1
+    for i while i < number do i += 1 {
+        place is place * 3
+    }
+    return place
 }
 
 public function rgba(r :: int, g :: int, b :: int, a :: int) returns int {

@@ -84,10 +84,10 @@ merged rather than queued.
 
 ## Order of work
 
-1. **Keep the scene when the window is resized.** Resizing reloads the document today,
-   which would remove every app. Reloading with `r` must keep the apps too.
+1. **Done: keep the scene when the window is resized.** It used to reload the document,
+   which would have removed every app.
 2. **Connect and draw.** `Hello`, `Open`, `Batch`, `Rejected`, and removing the nodes
-   when an app leaves or dies.
+   when an app leaves or dies. Reloading the desktop with `r` must keep connected apps.
 3. **Limits and hostile input.** Random and cut-off messages, floods, and apps that
    die halfway. Memory must stay flat over thousands of connections.
 4. **A demo app and measurements.** A clock and a counter that link no graphics

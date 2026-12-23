@@ -6,7 +6,7 @@
 # Errors are strings, "line:column: what is wrong"; "" means success. After
 # the first error the parser stops consuming, so every loop ends.
 
-import Scene, Kind, NONE, DESKTOP, rgba, inRange from "./scene.doxa"
+import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT from "./scene.doxa"
 
 enum Tok { Word, Number, Str, Symbol, End }
 
@@ -87,9 +87,11 @@ struct Parser {
     screen_w :: int,
     screen_h :: int,
     public apps :: int,
+    # For each number of the value being read, what it follows.
+    sources :: int[],
 
     public function new(tokens :: Token[], screen_w :: int, screen_h :: int) returns Parser {
-        return $Parser { tokens is tokens, pos is 0, error is "", screen_w is screen_w, screen_h is screen_h, apps is 0 }
+        return $Parser { tokens is tokens, pos is 0, error is "", screen_w is screen_w, screen_h is screen_h, apps is 0, sources is [] }
     }
 
     # ---- tokens
@@ -159,18 +161,22 @@ struct Parser {
         const text is this.tokens[this.pos].text
         const kind is this.tokens[this.pos].kind
         var v is 0.0
+        var follows is FIXED
         if kind == .Number then {
             v is @float(text)
         } else if kind == .Word and text == "$screen_width" and this.screen_w > 0 then {
             v is @float(this.screen_w)
+            follows is SCREEN_WIDTH
         } else if kind == .Word and text == "$screen_height" and this.screen_h > 0 then {
             v is @float(this.screen_h)
+            follows is SCREEN_HEIGHT
         } else {
             const got is this.found()
             this.fail("expected a number, found {got}")
             return 0.0
         }
         if not inRange(v) then this.fail("number out of range")
+        @push(this.sources, follows)
         this.step()
         return v
     }
@@ -212,6 +218,24 @@ struct Parser {
             this.fail("expected true or false")
         }
         return false
+    }
+
+    # Remembers which of the numbers just read follow the screen; they were for
+    # the node's numbers from `number` on.
+    method bind(^scene :: Scene, s :: int, number :: int) {
+        each what at i in this.sources {
+            scene.follow(s, number + i, what)
+        }
+    }
+
+    # For a value that could not follow the screen when it is resized.
+    method constant(start :: int, name :: string) {
+        each what in this.sources {
+            if what != FIXED and this.error == "" then {
+                this.pos is start
+                this.fail("'{name}' cannot use the size of the screen")
+            }
+        }
     }
 
     # ---- structure
@@ -334,6 +358,7 @@ struct Parser {
     # such property.
     public method property(^scene :: Scene, s :: int, name :: string) returns tetra {
         const start is this.pos
+        this.sources is []
         const kind is scene.kind[s]
         const boxed is kind == .Rect or kind == .Container
         if name == "id" then {
@@ -349,16 +374,21 @@ struct Parser {
             if this.error == "" then scene.setId(s, text)
         } else if name == "position" then {
             const v is this.numbers(2)
-            if this.error == "" then scene.setPosition(s, v[0], v[1])
+            if this.error == "" then {
+                scene.setPosition(s, v[0], v[1])
+                this.bind(^scene, s, X)
+            }
         } else if name == "opacity" then {
             const v is this.number()
             if v < 0.0 or v > 1.0 then {
                 this.pos is start
                 this.fail("opacity goes from 0 to 1")
             }
+            this.constant(start, name)
             if this.error == "" then scene.setOpacity(s, v)
         } else if name == "z" then {
             const v is this.number()
+            this.constant(start, name)
             if this.error == "" then scene.setZ(s, @int(v))
         } else if name == "visible" then {
             const v is this.boolean()
@@ -372,20 +402,30 @@ struct Parser {
                 this.pos is start
                 this.fail("a size cannot be negative")
             }
-            if this.error == "" then scene.setSize(s, v[0], v[1])
+            if this.error == "" then {
+                scene.setSize(s, v[0], v[1])
+                this.bind(^scene, s, WIDTH)
+            }
         } else if name == "clip" and boxed then {
             const v is this.boolean()
             if this.error == "" then scene.setClip(s, v)
         } else if name == "background" and kind == .Rect then {
             const v is this.color()
+            this.constant(start, name)
             if this.error == "" then scene.setFill(s, v)
         } else if name == "radius" and kind == .Rect then {
             const v is this.number()
             if v < 0.0 then this.fail("a radius cannot be negative")
-            if this.error == "" then scene.setRadius(s, v)
+            if this.error == "" then {
+                scene.setRadius(s, v)
+                this.bind(^scene, s, RADIUS)
+            }
         } else if name == "matrix" and kind == .Transform then {
             const m is this.numbers(6)
-            if this.error == "" then scene.setMatrix(s, m[0], m[1], m[2], m[3], m[4], m[5])
+            if this.error == "" then {
+                scene.setMatrix(s, m[0], m[1], m[2], m[3], m[4], m[5])
+                this.bind(^scene, s, MATRIX)
+            }
         } else if name == "body" and kind == .Text then {
             const text is this.tokens[this.pos].text
             if this.tokens[this.pos].kind == .Str then this.step()
@@ -393,14 +433,18 @@ struct Parser {
             if this.error == "" then scene.setBody(s, text)
         } else if name == "color" and kind == .Text then {
             const v is this.color()
+            this.constant(start, name)
             if this.error == "" then scene.setInk(s, v)
         } else if name == "text_size" and kind == .Text then {
             const v is this.number()
-            if v <= 0.0 or v > 4096.0 then {
+            if v <= 0.0 or v > MAX_TEXT_SIZE then {
                 this.pos is start
                 this.fail("text_size goes from above 0 to 4096")
             }
-            if this.error == "" then scene.setTextSize(s, v)
+            if this.error == "" then {
+                scene.setTextSize(s, v)
+                this.bind(^scene, s, TEXT_SIZE)
+            }
         } else {
             return false
         }

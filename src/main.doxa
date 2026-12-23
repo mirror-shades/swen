@@ -189,15 +189,13 @@ function runDocument(^session :: Session, ^kept :: Scene) {
         loadDocument(^session, ^scene)
     }
     const root is session.root
-    const w is session.w
-    const h is session.h
 
     # One turn of this loop is one event. Whatever handling it allocates is
     # gone before the next, and with nothing to do it sleeps.
     do {
         if scene.dirty then {
             const began is time.monotonic()
-            const damage is paint.refresh(^scene, ^layout, root, w, h)
+            const damage is paint.refresh(^scene, ^layout, root, session.w, session.h)
             for d while d < @length(damage) do d += 4 {
                 host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
             }
@@ -225,18 +223,12 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             press(^scene, ^layout)
         } else if event == 4 then {
             host.presentAll()
+        } else if event == 3 then {
+            resize(^session, ^scene, host.eventX(), host.eventY())
         } else {
-            var new_w is session.width
-            var new_h is session.height
-            if event == 3 then {
-                new_w is host.eventX()
-                new_h is host.eventY()
-            }
             # A file that no longer loads leaves the running scene alone.
-            const wrong is problem(session.path, new_w, new_h)
+            const wrong is problem(session.path, session.width, session.height)
             if wrong == "" then {
-                session.width is new_w
-                session.height is new_h
                 session.leave is Leave.Load
                 return
             }
@@ -256,6 +248,24 @@ function loadDocument(^session :: Session, ^scene :: Scene) {
         if not host.windowOpen(@int(session.w), @int(session.h)) then fail("cannot open a window: {host.displayError()}")
         session.opened is true
     }
+    openCanvas(session.w, session.h)
+}
+
+# Fits the running scene to a window of a new size. Only the numbers written as
+# the size of the screen change; everything done to the scene since stays.
+function resize(^session :: Session, ^scene :: Scene, width :: int, height :: int) {
+    if width < 1 or height < 1 then return
+    session.width is width
+    session.height is height
+    scene.resize(width, height)
+    # The desktop is always the root's first child, below the apps.
+    const desktop is scene.first[session.root]
+    if scene.w[desktop] == session.w and scene.h[desktop] == session.h then {
+        host.presentAll()
+        return
+    }
+    session.w is scene.w[desktop]
+    session.h is scene.h[desktop]
     openCanvas(session.w, session.h)
 }
 

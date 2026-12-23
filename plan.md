@@ -34,7 +34,7 @@
 
 [protocol.md](./protocol.md) is the draft plan for how apps connect.
 
-- [ ] Keep the scene when the window is resized; today that reloads the document.
+- [x] Keep the scene when the window is resized.
 - [ ] A socket protocol: patches in, events out. A batch is parsed and applied inside
       one event's block, so a client cannot make the compositor's memory grow.
 - [ ] Limits per app on nodes, text and batch size.
