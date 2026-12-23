@@ -1,0 +1,46 @@
+# All tests, or only those named: bin/swen-test layout patch
+# The random repaint test also runs one seed at a time: bin/swen-test repaint-22
+
+module scene_test from "./tests/scene_test.doxa"
+module layout_test from "./tests/layout_test.doxa"
+module markup_test from "./tests/markup_test.doxa"
+module patch_test from "./tests/patch_test.doxa"
+module paint_test from "./tests/paint_test.doxa"
+module soak_test from "./tests/soak_test.doxa"
+module spike_test from "./tests/spike_test.doxa"
+import process from @std()
+
+const args is process.args()
+
+function wanted(name :: string) returns tetra {
+    return @length(args) == 1 or @find(args, name) > 0
+}
+
+if wanted("scene") then { scene_test.run(); @print("scene ok\n") }
+if wanted("index") then { scene_test.idIndex(1000); @print("index ok\n") }
+# Memcheck makes the long one take minutes.
+if wanted("short-index") then { scene_test.idIndex(150); @print("short index ok\n") }
+if wanted("layout") then { layout_test.run(); @print("layout ok\n") }
+each seed in [3, 55, 999] {
+    if wanted("chunks-{seed}") or @find(args, "chunks") > 0 then { layout_test.chunks(seed); @print("chunks {seed} ok\n") }
+}
+if wanted("markup") then { markup_test.run(); @print("markup ok\n") }
+if wanted("patch") then { patch_test.run(); @print("patch ok\n") }
+if wanted("sent") then { patch_test.sent(); @print("sent ok\n") }
+if wanted("numbered") then { patch_test.numbered(); @print("numbered ok\n") }
+if wanted("limits") then { patch_test.limits(); @print("limits ok\n") }
+if wanted("paint") then { paint_test.run(); @print("paint ok\n") }
+each seed in [1, 22, 333, 4444, 55555, 666666] {
+    if wanted("repaint-{seed}") or @find(args, "repaint") > 0 then { paint_test.repaint(seed); @print("repaint {seed} ok\n") }
+}
+each seed in [5, 66, 7777] {
+    if wanted("cairo-{seed}") or @find(args, "cairo") > 0 then { paint_test.likeCairo(seed); @print("cairo {seed} ok\n") }
+}
+each seed in [8, 99, 1234] {
+    if wanted("scaled-{seed}") or @find(args, "scaled") > 0 then { paint_test.scaled(seed); @print("scaled {seed} ok\n") }
+}
+each seed in [2, 44, 777, 8888] {
+    if wanted("moves-{seed}") or @find(args, "moves") > 0 then { paint_test.moves(seed, 250); @print("moves {seed} ok\n") }
+}
+if wanted("spike") then { spike_test.run(); @print("spike ok\n") }
+if wanted("soak") then { soak_test.run(); @print("soak ok\n") }

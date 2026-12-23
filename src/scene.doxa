@@ -1,0 +1,1033 @@
+# The retained scene: the only state that outlives a frame.
+#
+# It is laid out for Doxa's arenas. Every property is a scalar in an array
+# indexed by node slot, so a change is a write in place and allocates nothing.
+# Children are linked through slot indices, not held in an array per node, and
+# a removed node's slot goes on a free list. A scene that has reached its
+# working size stops allocating, however long it runs.
+#
+# What it cannot do is shrink: an arena frees nothing before its block ends.
+# When little of a scene is live any more (`sparse`), move it to another scene
+# (`moveTo`) and leave the block that holds the old one.
+#
+# Pass a scene with `^`. By value, a function that also writes through another
+# `^` parameter would be given a copy of all of it.
+
+import TextPool from "./pool.doxa"
+
+public enum Kind { Free, Container, Rect, Transform, Text }
+
+public const NONE is -1
+
+# Owner of the desktop's own nodes. Apps are numbered from 1.
+public const DESKTOP is 0
+
+# Owner of the frame Swen draws around the app that has the keyboard.
+public const FRAME is 999999
+
+# What a node can ask to be told (`events` in markup), to be added up. Keys are
+# for an app as a whole, so KEYS counts only on its own node.
+public const PRESS is 1
+public const MOVE is 2
+public const SCROLL is 4
+public const KEYS is 8
+
+# Owners from here on are connected apps, and are held to the limits below. A file
+# is the user's own.
+public const GUEST is 1000000
+public const APP_NODES is 20000
+public const APP_TEXT is 4194304
+const ALL_NODES is 200000
+const ALL_TEXT is 67108864
+
+const GENERATION is 1048576
+
+# Coordinates, sizes and matrix entries beyond this are refused at the door, so
+# no later arithmetic can overflow.
+public const LIMIT is 1000000.0
+public const MAX_NUMBER is 2147483647
+public const MAX_TEXT_SIZE is 4096.0
+
+# The numbers of a node that can follow the size of the screen, and what they can
+# follow. MATRIX is the first of six.
+public const X is 0
+public const Y is 1
+public const WIDTH is 2
+public const HEIGHT is 3
+public const RADIUS is 4
+public const TEXT_SIZE is 5
+public const MATRIX is 6
+public const FIXED is 0
+public const SCREEN_WIDTH is 1
+public const SCREEN_HEIGHT is 2
+
+# The most children in a chunk, and the longest list of children without any.
+const CHUNK is 64
+
+# Below these a scene is too small to be worth moving.
+const SPARSE_SLOTS is 4096
+const SPARSE_TEXT is 1048576
+
+public struct Scene {
+    public kind :: Kind[],
+    public owner :: int[],
+    generation :: int[],
+
+    public parent :: int[],
+    public first :: int[],
+    public prev :: int[],
+    public next :: int[],
+
+    # Which row of the tables for parents a node has, or NONE if it never had a
+    # child: its last child and how many there are. The layout has such a table too.
+    public family :: int[],
+    family_last :: int[],
+    family_kids :: int[],
+    free_families :: int[],
+
+    # Which chunk of its parent's children a node is in, or NONE. A long list of children is cut into chunks of neighbours, so that
+    # whole runs of it can be skipped.
+    public chunk :: int[],
+
+    # Per chunk: whose children, or NONE for an unused chunk; the first of them
+    # and how many; the chunks around it.
+    public chunk_owner :: int[],
+    public chunk_first :: int[],
+    public chunk_count :: int[],
+    public chunk_prev :: int[],
+    public chunk_next :: int[],
+    chunk_altered :: tetra[],
+    # Chunks that gained or lost a node since the last frame, each once.
+    public altered :: int[],
+    free_chunk :: int,
+
+    public x :: float[],
+    public y :: float[],
+    public w :: float[],
+    public h :: float[],
+    # Which row of `matrix` a node has, or NONE if it only has a position. Six
+    # per row: a, b, c, d, e, f, with x' = a*x + c*y + e, y' = b*x + d*y + f.
+    public turn :: int[],
+    public matrix :: float[],
+    free_turns :: int[],
+    public opacity :: float[],
+    # The radius of a box's corners, or the size of a text's letters.
+    public detail :: float[],
+    public z :: int[],
+    # 0xRRGGBBAA
+    public color :: int[],
+    public visible :: tetra[],
+    public clip :: tetra[],
+    public hittable :: tetra[],
+    public wants :: byte[],
+
+    # Which numbers follow the screen: one base 3 digit for each, from X up.
+    public follows :: int[],
+
+    # Some child has a z, so the children must be sorted to be drawn.
+    public stacked :: tetra[],
+
+    # Since the last frame, each slot at most once in a list:
+    #   touched, listed in `changed`: the node looks different, or is gone
+    #   moved: and so may everything under it; always touched as well
+    #   lonely, listed in `bereft`: it lost a child
+    #   tinted, listed in `recoloured`: its color changed, which moves nothing
+    public touched :: tetra[],
+    public moved :: tetra[],
+    lonely :: tetra[],
+    tinted :: tetra[],
+    public changed :: int[],
+    public bereft :: int[],
+    public recoloured :: int[],
+    # Set when a text node's size must be measured again.
+    public unmeasured :: tetra[],
+
+    # Two runs per slot: the body, then the id.
+    text :: TextPool,
+
+    # Ids by hash: each bucket heads a chain of slots linked through `id_next`.
+    # There are always at least as many buckets as ids.
+    buckets :: int[],
+    id_next :: int[],
+    id_hash :: int[],
+    ids :: int,
+    # A node's id when that is a number and not text, or NONE.
+    public number :: int[],
+
+    # What each connected app has: its nodes, and the bytes of their text and ids.
+    # An entry without nodes is free. `last_account` is where to look first.
+    account_owner :: int[],
+    account_nodes :: int[],
+    account_text :: int[],
+    last_account :: int,
+    guest_nodes :: int,
+    guest_text :: int,
+    # Being replaced, and so not counted against its owner.
+    spared_nodes :: int,
+    spared_text :: int,
+
+    free_head :: int,
+    live :: int,
+    public dirty :: tetra,
+
+    public function new() returns Scene {
+        var pool :: TextPool
+        return $Scene {
+            kind is [], owner is [], generation is [],
+            parent is [], first is [], prev is [], next is [],
+            family is [], family_last is [], family_kids is [], free_families is [], chunk is [],
+            chunk_owner is [], chunk_first is [], chunk_count is [],
+            chunk_prev is [], chunk_next is [], chunk_altered is [],
+            altered is [], free_chunk is NONE,
+            x is [], y is [], w is [], h is [], turn is [], matrix is [], free_turns is [],
+            opacity is [], detail is [], z is [],
+            color is [],
+            visible is [], clip is [], hittable is [], wants is [],
+            follows is [], stacked is [], touched is [], moved is [], lonely is [], tinted is [],
+            changed is [], bereft is [], recoloured is [], unmeasured is [],
+            text is pool,
+            buckets is [], id_next is [], id_hash is [], ids is 0, number is [],
+            account_owner is [], account_nodes is [], account_text is [],
+            last_account is 0, guest_nodes is 0, guest_text is 0,
+            spared_nodes is 0, spared_text is 0,
+            free_head is -1, live is 0, dirty is false,
+        }
+    }
+
+    # ---- slots
+
+    # Slots ever used, live or free: the bound for a loop over nodes.
+    public method slots() returns int {
+        return @length(this.kind)
+    }
+
+    public method count() returns int {
+        return this.live
+    }
+
+    public method textCapacity() returns int {
+        return this.text.capacity()
+    }
+
+    # Whether most of what the scene holds on to is no longer used. A scene that
+    # was just moved never is.
+    public method sparse() returns tetra {
+        const slots is this.slots()
+        if slots > SPARSE_SLOTS and slots > this.live * 4 then return true
+        const text is this.text.capacity()
+        return text > SPARSE_TEXT and text > this.text.held() * 8
+    }
+
+    # Moves a node and everything under it to another scene, and returns its
+    # slot there. Slots and handles into this scene mean nothing in the other.
+    public method moveTo(^other :: Scene, s :: int) returns int {
+        const moved is this.copyTo(^other, s, NONE)
+        this.remove(s)
+        return moved
+    }
+
+    method copyTo(^other :: Scene, s :: int, parent :: int) returns int {
+        const n is other.create(this.kind[s], this.owner[s])
+        other.setPosition(n, this.x[s], this.y[s])
+        other.setSize(n, this.w[s], this.h[s])
+        const m is this.turn[s] * 6
+        if m >= 0 then other.setMatrix(n, this.matrix[m], this.matrix[m + 1], this.matrix[m + 2], this.matrix[m + 3], this.matrix[m + 4], this.matrix[m + 5])
+        other.setOpacity(n, this.opacity[s])
+        other.setZ(n, this.z[s])
+        other.color[n] is this.color[s]
+        other.detail[n] is this.detail[s]
+        other.setVisible(n, this.visible[s])
+        other.setClip(n, this.clip[s])
+        other.setHittable(n, this.hittable[s])
+        other.wants[n] is this.wants[s]
+        other.follows[n] is this.follows[s]
+        other.setBody(n, this.body(s))
+        if this.number[s] == NONE then other.setId(n, this.id(s)) else other.setNumber(n, this.number[s])
+        if parent != NONE then other.insert(parent, n, -1)
+        var c is this.first[s]
+        while c != NONE {
+            this.copyTo(^other, c, n)
+            c is this.next[c]
+        }
+        return n
+    }
+
+    # A reference that stays safe to hold after the node is gone.
+    public method handle(slot :: int) returns int {
+        return this.generation[slot] * GENERATION + slot
+    }
+
+    # The slot a handle names, or NONE if that node was removed.
+    public method resolve(h :: int) returns int {
+        if h < 0 then return NONE
+        const slot is h % GENERATION
+        if slot >= this.slots() then return NONE
+        if this.kind[slot] == .Free then return NONE
+        if this.generation[slot] != h // GENERATION then return NONE
+        return slot
+    }
+
+    public method create(kind :: Kind, owner :: int) returns int {
+        if this.free_head == NONE then this.grow()
+        const s is this.free_head
+        this.free_head is this.next[s]
+
+        this.kind[s] is kind
+        this.owner[s] is owner
+        this.parent[s] is NONE
+        this.first[s] is NONE
+        this.prev[s] is NONE
+        this.next[s] is NONE
+        this.family[s] is NONE
+        this.chunk[s] is NONE
+        this.x[s] is 0.0
+        this.y[s] is 0.0
+        this.w[s] is 0.0
+        this.h[s] is 0.0
+        this.turn[s] is NONE
+        this.opacity[s] is 1.0
+        this.detail[s] is if kind == .Text then 16.0 else 0.0
+        this.z[s] is 0
+        this.color[s] is if kind == .Text then 255 else 0
+        this.visible[s] is true
+        this.clip[s] is false
+        this.hittable[s] is true
+        this.wants[s] is 0
+        this.unmeasured[s] is kind == .Text
+        this.follows[s] is 0
+        this.stacked[s] is false
+        this.live += 1
+        this.charge(owner, 1, 0)
+        this.move(s)
+        return s
+    }
+
+    method grow() {
+        const s is @length(this.kind)
+        @push(this.kind, Kind.Free)
+        @push(this.owner, 0)
+        @push(this.generation, 0)
+        @push(this.parent, NONE)
+        @push(this.first, NONE)
+        @push(this.prev, NONE)
+        @push(this.next, this.free_head)
+        @push(this.family, NONE)
+        @push(this.chunk, NONE)
+        @push(this.x, 0.0)
+        @push(this.y, 0.0)
+        @push(this.w, 0.0)
+        @push(this.h, 0.0)
+        @push(this.turn, NONE)
+        @push(this.opacity, 1.0)
+        @push(this.detail, 0.0)
+        @push(this.z, 0)
+        @push(this.color, 0)
+        @push(this.visible, true)
+        @push(this.clip, false)
+        @push(this.hittable, true)
+        @push(this.wants, 0)
+        @push(this.follows, 0)
+        @push(this.stacked, false)
+        @push(this.touched, false)
+        @push(this.moved, false)
+        @push(this.lonely, false)
+        @push(this.tinted, false)
+        @push(this.unmeasured, false)
+        @push(this.id_next, NONE)
+        @push(this.id_hash, 0)
+        @push(this.number, NONE)
+        this.text.addRun()
+        this.text.addRun()
+        this.free_head is s
+    }
+
+    # ---- tree
+
+    public method isInside(node :: int, ancestor :: int) returns tetra {
+        var at_ is node
+        while at_ != NONE {
+            if at_ == ancestor then return true
+            at_ is this.parent[at_]
+        }
+        return false
+    }
+
+    # The last child, or NONE.
+    public method last(s :: int) returns int {
+        return if this.family[s] == NONE then NONE else this.family_last[this.family[s]]
+    }
+
+    # Rows ever used in the tables for parents.
+    public method families() returns int {
+        return @length(this.family_last)
+    }
+
+    # Rows ever used in the table of matrices.
+    public method turns() returns int {
+        return @length(this.matrix) // 6
+    }
+
+    method familyOf(s :: int) returns int {
+        if this.family[s] != NONE then return this.family[s]
+        if @length(this.free_families) == 0 then {
+            @push(this.free_families, @length(this.family_last))
+            @push(this.family_last, NONE)
+            @push(this.family_kids, 0)
+        }
+        const row is this.free_families[@length(this.free_families) - 1]
+        @pop(this.free_families)
+        this.family_last[row] is NONE
+        this.family_kids[row] is 0
+        this.family[s] is row
+        return row
+    }
+
+    # Puts `child` before the parent's child number `index`; past the end, or
+    # with a negative index, last. False if that would make a cycle.
+    public method insert(parent :: int, child :: int, index :: int) returns tetra {
+        if this.isInside(parent, child) then return false
+        this.detach(child)
+
+        var before is NONE
+        if index >= 0 then {
+            before is this.first[parent]
+            for i while i < index and before != NONE do i += 1 {
+                before is this.next[before]
+            }
+        }
+        const row is this.familyOf(parent)
+        const after is if before == NONE then this.family_last[row] else this.prev[before]
+
+        this.parent[child] is parent
+        this.next[child] is before
+        this.prev[child] is after
+        if after == NONE then this.first[parent] is child else this.next[after] is child
+        if before == NONE then this.family_last[row] is child else this.prev[before] is child
+        this.family_kids[row] += 1
+        this.enlist(parent, child)
+        if this.z[child] != 0 then this.stacked[parent] is true
+        this.move(child)
+        return true
+    }
+
+    public method detach(s :: int) {
+        const p is this.parent[s]
+        if p == NONE then return
+        const before is this.prev[s]
+        const after is this.next[s]
+        if before == NONE then this.first[p] is after else this.next[before] is after
+        if after == NONE then this.family_last[this.family[p]] is before else this.prev[after] is before
+        this.family_kids[this.family[p]] -= 1
+        this.unlist(s, after)
+        this.parent[s] is NONE
+        this.prev[s] is NONE
+        this.next[s] is NONE
+        if not this.lonely[p] then {
+            this.lonely[p] is true
+            @push(this.bereft, p)
+        }
+        this.move(s)
+    }
+
+    # Removes a node and everything under it.
+    public method remove(s :: int) {
+        this.detach(s)
+        this.release(s)
+    }
+
+    method release(s :: int) {
+        var part is this.firstChunk(s)
+        while part != NONE {
+            const rest is this.chunk_next[part]
+            this.dropChunk(part)
+            part is rest
+        }
+        var c is this.first[s]
+        while c != NONE {
+            const following is this.next[c]
+            this.release(c)
+            c is following
+        }
+        if this.family[s] != NONE then @push(this.free_families, this.family[s])
+        this.family[s] is NONE
+        if this.turn[s] != NONE then @push(this.free_turns, this.turn[s])
+        this.turn[s] is NONE
+        this.setId(s, "")
+        this.writeText(s, s * 2, "")
+        this.charge(this.owner[s], -1, 0)
+        this.kind[s] is Kind.Free
+        this.generation[s] += 1
+        this.next[s] is this.free_head
+        this.free_head is s
+        this.live -= 1
+        this.touch(s)
+    }
+
+    # ---- chunks
+
+    # Chunks ever used: the bound for a chunk's number.
+    public method chunkSlots() returns int {
+        return @length(this.chunk_owner)
+    }
+
+    # The first chunk of a node's children, or NONE if they are too few for any.
+    public method firstChunk(s :: int) returns int {
+        const c is this.first[s]
+        return if c == NONE then NONE else this.chunk[c]
+    }
+
+    # Puts a child just linked into its neighbour's chunk.
+    method enlist(parent :: int, child :: int) {
+        const before is this.prev[child]
+        const after is this.next[child]
+        const neighbour is if before != NONE then before else after
+        const c is if neighbour == NONE then NONE else this.chunk[neighbour]
+        if c == NONE then {
+            if this.family_kids[this.family[parent]] > CHUNK then this.cutUp(parent)
+            return
+        }
+        # Children mostly arrive at the end: leave full chunks behind them.
+        if after == NONE and this.chunk_count[c] == CHUNK then {
+            this.chunk[child] is this.newChunk(parent, child, 1, c)
+            return
+        }
+        this.chunk[child] is c
+        this.chunk_count[c] += 1
+        if before == NONE then this.chunk_first[c] is child
+        this.alter(c)
+        if this.chunk_count[c] > CHUNK then this.split(c)
+    }
+
+    # Makes the first chunks of a list that has grown long.
+    method cutUp(parent :: int) {
+        var c is NONE
+        var child is this.first[parent]
+        while child != NONE {
+            if c == NONE or this.chunk_count[c] == CHUNK then c is this.newChunk(parent, child, 0, c)
+            this.chunk[child] is c
+            this.chunk_count[c] += 1
+            child is this.next[child]
+        }
+    }
+
+    # Moves the second half of a chunk to a new one after it.
+    method split(c :: int) {
+        const keep is this.chunk_count[c] // 2
+        const rest is this.chunk_count[c] - keep
+        var child is this.chunk_first[c]
+        for i while i < keep do i += 1 {
+            child is this.next[child]
+        }
+        const fresh is this.newChunk(this.chunk_owner[c], child, rest, c)
+        for i while i < rest do i += 1 {
+            this.chunk[child] is fresh
+            child is this.next[child]
+        }
+        this.chunk_count[c] is keep
+    }
+
+    # Takes a child just unlinked out of its chunk; `after` followed it.
+    method unlist(s :: int, after :: int) {
+        const c is this.chunk[s]
+        if c == NONE then return
+        this.chunk[s] is NONE
+        if this.chunk_first[c] == s then this.chunk_first[c] is after
+        this.chunk_count[c] -= 1
+        if this.chunk_count[c] == 0 then {
+            this.dropChunk(c)
+            return
+        }
+        this.alter(c)
+        this.absorb(c)
+        if this.chunk_prev[c] != NONE then this.absorb(this.chunk_prev[c])
+    }
+
+    # Joins a chunk with the one after it if they are small together.
+    method absorb(c :: int) {
+        const gone is this.chunk_next[c]
+        if gone == NONE then return
+        const more is this.chunk_count[gone]
+        if this.chunk_count[c] + more > CHUNK // 2 then return
+        var child is this.chunk_first[gone]
+        for i while i < more do i += 1 {
+            this.chunk[child] is c
+            child is this.next[child]
+        }
+        this.chunk_count[c] += more
+        this.dropChunk(gone)
+        this.alter(c)
+    }
+
+    method newChunk(owner :: int, head :: int, count :: int, before :: int) returns int {
+        if this.free_chunk == NONE then {
+            this.free_chunk is @length(this.chunk_owner)
+            @push(this.chunk_owner, NONE)
+            @push(this.chunk_first, NONE)
+            @push(this.chunk_count, 0)
+            @push(this.chunk_prev, NONE)
+            @push(this.chunk_next, NONE)
+            @push(this.chunk_altered, false)
+        }
+        const c is this.free_chunk
+        this.free_chunk is this.chunk_next[c]
+        const after is if before == NONE then NONE else this.chunk_next[before]
+        this.chunk_owner[c] is owner
+        this.chunk_first[c] is head
+        this.chunk_count[c] is count
+        this.chunk_prev[c] is before
+        this.chunk_next[c] is after
+        if before != NONE then this.chunk_next[before] is c
+        if after != NONE then this.chunk_prev[after] is c
+        this.alter(c)
+        return c
+    }
+
+    method dropChunk(c :: int) {
+        const before is this.chunk_prev[c]
+        const after is this.chunk_next[c]
+        if before != NONE then this.chunk_next[before] is after
+        if after != NONE then this.chunk_prev[after] is before
+        this.chunk_owner[c] is NONE
+        this.chunk_next[c] is this.free_chunk
+        this.free_chunk is c
+    }
+
+    method alter(c :: int) {
+        if this.chunk_altered[c] then return
+        this.chunk_altered[c] is true
+        @push(this.altered, c)
+    }
+
+    # ---- what connected apps have
+
+    # Why an app may not have this much more, or "". Whoever adds to the scene for
+    # an app asks first; the scene itself only counts.
+    public method refusal(owner :: int, nodes :: int, bytes :: int) returns string {
+        if owner < GUEST then return ""
+        const a is this.accountOf(owner)
+        const has_nodes is if a == NONE then 0 else this.account_nodes[a]
+        const has_text is if a == NONE then 0 else this.account_text[a]
+        if nodes > 0 then {
+            if has_nodes - this.spared_nodes + nodes > APP_NODES then return "too many nodes: an app may have {APP_NODES}"
+            if this.guest_nodes - this.spared_nodes + nodes > ALL_NODES then return "the apps together have too many nodes"
+        }
+        if bytes > 0 then {
+            if has_text - this.spared_text + bytes > APP_TEXT then return "too much text: an app may have {APP_TEXT} bytes"
+            if this.guest_text - this.spared_text + bytes > ALL_TEXT then return "the apps together have too much text"
+        }
+        return ""
+    }
+
+    public method nodesOf(owner :: int) returns int {
+        const a is this.accountOf(owner)
+        return if a == NONE then 0 else this.account_nodes[a]
+    }
+
+    public method textOf(owner :: int) returns int {
+        const a is this.accountOf(owner)
+        return if a == NONE then 0 else this.account_text[a]
+    }
+
+    # Leaves this much out of the limits, while what replaces it is added.
+    public method spare(nodes :: int, bytes :: int) {
+        this.spared_nodes is nodes
+        this.spared_text is bytes
+    }
+
+    method accountOf(owner :: int) returns int {
+        const count is @length(this.account_owner)
+        const last is this.last_account
+        if last < count then {
+            if this.account_owner[last] == owner and this.account_nodes[last] > 0 then return last
+        }
+        for a while a < count do a += 1 {
+            if this.account_owner[a] == owner and this.account_nodes[a] > 0 then {
+                this.last_account is a
+                return a
+            }
+        }
+        return NONE
+    }
+
+    # A node is counted before its text, and its text is gone before it is.
+    method charge(owner :: int, nodes :: int, bytes :: int) {
+        if owner < GUEST then return
+        var a is this.accountOf(owner)
+        if a == NONE then {
+            a is 0
+            while a < @length(this.account_owner) {
+                if this.account_nodes[a] == 0 then break
+                a += 1
+            }
+            if a == @length(this.account_owner) then {
+                @push(this.account_owner, 0)
+                @push(this.account_nodes, 0)
+                @push(this.account_text, 0)
+            }
+            this.account_owner[a] is owner
+            this.account_text[a] is 0
+            this.last_account is a
+        }
+        this.account_nodes[a] += nodes
+        this.account_text[a] += bytes
+        this.guest_nodes += nodes
+        this.guest_text += bytes
+    }
+
+    method writeText(s :: int, run :: int, text :: string) {
+        this.charge(this.owner[s], 0, @length(text) - this.text.size(run))
+        this.text.set(run, text)
+    }
+
+    # ---- text and ids
+
+    public method body(s :: int) returns string {
+        return this.text.get(s * 2)
+    }
+
+    public method id(s :: int) returns string {
+        return this.text.get(s * 2 + 1)
+    }
+
+    # Gives a node a text for its id, in place of what it had. "" takes it away.
+    public method setId(s :: int, id :: string) {
+        this.unname(s)
+        this.writeText(s, s * 2 + 1, id)
+        if id != "" then this.enter(s, hashId(this.owner[s], id))
+    }
+
+    # Gives a node a number for its id. It takes no text and is found faster.
+    public method setNumber(s :: int, number :: int) {
+        this.unname(s)
+        this.writeText(s, s * 2 + 1, "")
+        this.number[s] is number
+        this.enter(s, hashNumber(this.owner[s], number))
+    }
+
+    public method isNamed(s :: int) returns tetra {
+        return this.number[s] != NONE or this.text.size(s * 2 + 1) > 0
+    }
+
+    # The id as people read it.
+    public method label(s :: int) returns string {
+        return if this.number[s] == NONE then this.id(s) else "{this.number[s]}"
+    }
+
+    method unname(s :: int) {
+        if this.isNamed(s) then this.unlinkId(s)
+        this.number[s] is NONE
+    }
+
+    method enter(s :: int, hash :: int) {
+        this.id_hash[s] is hash
+        this.ids += 1
+        if this.ids > @length(this.buckets) then this.growBuckets()
+        else this.linkId(s)
+    }
+
+    # The owner's node with this number, or NONE.
+    public method findNumber(owner :: int, number :: int) returns int {
+        if number < 0 or @length(this.buckets) == 0 then return NONE
+        var s is this.buckets[hashNumber(owner, number) % @length(this.buckets)]
+        while s != NONE {
+            if this.number[s] == number and this.owner[s] == owner then return s
+            s is this.id_next[s]
+        }
+        return NONE
+    }
+
+    # The owner's node with this id, or NONE. Ids are unique per owner only.
+    public method find(owner :: int, id :: string) returns int {
+        if id == "" or @length(this.buckets) == 0 then return NONE
+        const hash is hashId(owner, id)
+        var s is this.buckets[hash % @length(this.buckets)]
+        while s != NONE {
+            if this.id_hash[s] == hash and this.owner[s] == owner then {
+                if this.text.equals(s * 2 + 1, id) then return s
+            }
+            s is this.id_next[s]
+        }
+        return NONE
+    }
+
+    method linkId(s :: int) {
+        const b is this.id_hash[s] % @length(this.buckets)
+        this.id_next[s] is this.buckets[b]
+        this.buckets[b] is s
+    }
+
+    method unlinkId(s :: int) {
+        const b is this.id_hash[s] % @length(this.buckets)
+        this.ids -= 1
+        if this.buckets[b] == s then {
+            this.buckets[b] is this.id_next[s]
+            return
+        }
+        var at_ is this.buckets[b]
+        while this.id_next[at_] != s {
+            at_ is this.id_next[at_]
+        }
+        this.id_next[at_] is this.id_next[s]
+    }
+
+    # Doubles the buckets and links every id again.
+    method growBuckets() {
+        const wanted is if @length(this.buckets) == 0 then 16 else @length(this.buckets) * 2
+        while @length(this.buckets) < wanted {
+            @push(this.buckets, NONE)
+        }
+        for b while b < wanted do b += 1 {
+            this.buckets[b] is NONE
+        }
+        for s while s < @length(this.kind) do s += 1 {
+            if this.isNamed(s) then this.linkId(s)
+        }
+    }
+
+    # ---- properties. Setting a value a node already has changes nothing.
+
+    public method touch(s :: int) {
+        this.dirty is true
+        if this.touched[s] then return
+        this.touched[s] is true
+        @push(this.changed, s)
+    }
+
+    # For a change that leaves every box as it is.
+    method tint(s :: int) {
+        this.dirty is true
+        if this.tinted[s] then return
+        this.tinted[s] is true
+        @push(this.recoloured, s)
+    }
+
+    # For a change that carries over to everything under the node.
+    public method move(s :: int) {
+        this.moved[s] is true
+        this.touch(s)
+    }
+
+    # For a change to the node's own box, which its children feel if it clips.
+    method reshape(s :: int) {
+        if this.clip[s] then this.move(s) else this.touch(s)
+    }
+
+    public method setBody(s :: int, text :: string) {
+        if this.text.equals(s * 2, text) then return
+        this.writeText(s, s * 2, text)
+        this.unmeasured[s] is true
+        this.reshape(s)
+    }
+
+    public method setTextSize(s :: int, size :: float) {
+        if this.kind[s] != .Text or this.detail[s] == size then return
+        this.detail[s] is size
+        this.unmeasured[s] is true
+        this.reshape(s)
+    }
+
+    # The size the renderer measured for a text node.
+    public method setMeasured(s :: int, w :: float, h :: float) {
+        this.w[s] is w
+        this.h[s] is h
+        this.unmeasured[s] is false
+    }
+
+    # Has every text measured again, as for a screen with another scale.
+    public method remeasure() {
+        for s while s < this.slots() do s += 1 {
+            if this.kind[s] == .Text then {
+                this.unmeasured[s] is true
+                this.reshape(s)
+            }
+        }
+    }
+
+    public method setPosition(s :: int, x :: float, y :: float) {
+        if this.x[s] == x and this.y[s] == y then return
+        this.x[s] is x
+        this.y[s] is y
+        this.move(s)
+    }
+
+    public method setSize(s :: int, w :: float, h :: float) {
+        if this.w[s] == w and this.h[s] == h then return
+        this.w[s] is w
+        this.h[s] is h
+        this.reshape(s)
+    }
+
+    public method setMatrix(s :: int, a :: float, b :: float, c :: float, d :: float, e :: float, f :: float) {
+        if this.turn[s] == NONE then {
+            if @length(this.free_turns) == 0 then {
+                @push(this.free_turns, this.turns())
+                for i while i < 6 do i += 1 {
+                    @push(this.matrix, 0.0)
+                }
+            }
+            this.turn[s] is this.free_turns[@length(this.free_turns) - 1]
+            @pop(this.free_turns)
+        }
+        const m is this.turn[s] * 6
+        this.matrix[m] is a
+        this.matrix[m + 1] is b
+        this.matrix[m + 2] is c
+        this.matrix[m + 3] is d
+        this.matrix[m + 4] is e
+        this.matrix[m + 5] is f
+        this.move(s)
+    }
+
+    # One number of a node's matrix.
+    public method matrixAt(s :: int, k :: int) returns float {
+        if this.turn[s] == NONE then return if k == 0 or k == 3 then 1.0 else 0.0
+        return this.matrix[this.turn[s] * 6 + k]
+    }
+
+    # The color of a box. A text has `setInk`, and each leaves the other's nodes alone.
+    public method setFill(s :: int, color :: int) {
+        if this.kind[s] == .Text or this.color[s] == color then return
+        this.color[s] is color
+        this.tint(s)
+    }
+
+    public method setInk(s :: int, color :: int) {
+        if this.kind[s] != .Text or this.color[s] == color then return
+        this.color[s] is color
+        this.tint(s)
+    }
+
+    public method setOpacity(s :: int, opacity :: float) {
+        if this.opacity[s] == opacity then return
+        this.opacity[s] is opacity
+        this.move(s)
+    }
+
+    public method setRadius(s :: int, radius :: float) {
+        if this.kind[s] == .Text or this.detail[s] == radius then return
+        this.detail[s] is radius
+        this.reshape(s)
+    }
+
+    public method setZ(s :: int, z :: int) {
+        if this.z[s] == z then return
+        this.z[s] is z
+        if z != 0 and this.parent[s] != NONE then this.stacked[this.parent[s]] is true
+        this.move(s)
+    }
+
+    public method setVisible(s :: int, visible :: tetra) {
+        if this.visible[s] == visible then return
+        this.visible[s] is visible
+        this.move(s)
+    }
+
+    public method setClip(s :: int, clip :: tetra) {
+        if this.clip[s] == clip then return
+        this.clip[s] is clip
+        this.move(s)
+    }
+
+    public method setHittable(s :: int, hittable :: tetra) {
+        this.hittable[s] is hittable
+    }
+
+    public method setWants(s :: int, wants :: int) {
+        this.wants[s] is @byte(wants)
+    }
+
+    public method hears(s :: int, what :: int) returns tetra {
+        return @int(this.wants[s]) // what % 2 == 1
+    }
+
+    # Whether a number follows the screen, and which way. Whoever sets such a
+    # number for good says FIXED, or the next resize sets it again.
+    public method follow(s :: int, number :: int, what :: int) {
+        const place is digitPlace(number)
+        const old is this.follows[s] // place % 3
+        this.follows[s] += (what - old) * place
+    }
+
+    # Gives every number that follows the screen its new value. Nothing else in
+    # the scene changes.
+    public method resize(width :: int, height :: int) {
+        for s while s < this.slots() do s += 1 {
+            if this.kind[s] != .Free and this.follows[s] != 0 then this.fit(s, @float(width), @float(height))
+        }
+    }
+
+    method fit(s :: int, width :: float, height :: float) {
+        this.setPosition(s, this.fitted(s, X, this.x[s], width, height), this.fitted(s, Y, this.y[s], width, height))
+        this.setSize(s, this.fitted(s, WIDTH, this.w[s], width, height), this.fitted(s, HEIGHT, this.h[s], width, height))
+        this.setRadius(s, this.fitted(s, RADIUS, this.detail[s], width, height))
+        const size is this.fitted(s, TEXT_SIZE, this.detail[s], width, height)
+        this.setTextSize(s, if size > MAX_TEXT_SIZE then MAX_TEXT_SIZE else size)
+        if this.follows[s] // digitPlace(MATRIX) > 0 then {
+            var v :: float[] is []
+            for k while k < 6 do k += 1 {
+                @push(v, this.fitted(s, MATRIX + k, this.matrixAt(s, k), width, height))
+            }
+            this.setMatrix(s, v[0], v[1], v[2], v[3], v[4], v[5])
+        }
+    }
+
+    method fitted(s :: int, number :: int, value :: float, width :: float, height :: float) returns float {
+        const what is this.follows[s] // digitPlace(number) % 3
+        if what == SCREEN_WIDTH then return width
+        if what == SCREEN_HEIGHT then return height
+        return value
+    }
+
+    # Called once a frame has been made from the current state.
+    public method settle() {
+        while @length(this.changed) > 0 {
+            const s is this.changed[@length(this.changed) - 1]
+            this.touched[s] is false
+            this.moved[s] is false
+            @pop(this.changed)
+        }
+        while @length(this.recoloured) > 0 {
+            this.tinted[this.recoloured[@length(this.recoloured) - 1]] is false
+            @pop(this.recoloured)
+        }
+        while @length(this.altered) > 0 {
+            this.chunk_altered[this.altered[@length(this.altered) - 1]] is false
+            @pop(this.altered)
+        }
+        while @length(this.bereft) > 0 {
+            this.lonely[this.bereft[@length(this.bereft) - 1]] is false
+            @pop(this.bereft)
+        }
+        this.dirty is false
+    }
+}
+
+function digitPlace(number :: int) returns int {
+    var place is 1
+    for i while i < number do i += 1 {
+        place is place * 3
+    }
+    return place
+}
+
+public function rgba(r :: int, g :: int, b :: int, a :: int) returns int {
+    return ((r * 256 + g) * 256 + b) * 256 + a
+}
+
+# Whether a number from outside may enter the scene. NaN may not.
+public function inRange(v :: float) returns tetra {
+    return v >= -LIMIT and v <= LIMIT
+}
+
+# Below 2 to the 47th for any owner and number, so it cannot overflow.
+function hashNumber(owner :: int, number :: int) returns int {
+    return (number * 48271 + owner % 65536 * 69621) % 2147483647
+}
+
+function hashId(owner :: int, id :: string) returns int {
+    var hash is owner % 65536
+    each b in @unpack(id) {
+        hash is (hash * 257 + b) % 2147483647
+    }
+    return hash
+}

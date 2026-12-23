@@ -1,0 +1,67 @@
+# The comparison interface in Swen. See compare/run.py for what each part does.
+#
+# Changes go through patches, as an app's will. There is no app process or
+# message passing yet, so their cost is not in these figures.
+
+module host from "./host.zig"
+module markup from "./markup.doxa"
+module paint from "./paint.doxa"
+module patch from "./patch.doxa"
+module clock from "./clock.zig"
+import Scene, rgba from "./scene.doxa"
+import Layout from "./layout.doxa"
+import file, process, time from @std()
+
+function show(^s :: Scene, ^layout :: Layout, root :: int) {
+    const damage is paint.refresh(^s, ^layout, root, 1280.0, 720.0)
+    for d while d < @length(damage) do d += 4 {
+        host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+    }
+    if @length(damage) > 0 then host.present()
+}
+
+function changeOne(^s :: Scene, step :: int, count :: int) {
+    const cell is step * 7 % (if count < 500 then count else 500)
+    const errors is patch.apply(^s, 1, [patch.setText("t{cell}", "n {1000 + step}")])
+    if @length(errors) > 0 then @panic(errors[0])
+}
+
+function changeAll(^s :: Scene, step :: int, count :: int) {
+    var batch :: patch.Patch[] is []
+    for i while i < count do i += 1 {
+        @push(batch, patch.setBackground("b{i}", rgba((i + step + 1) % 16 * 12, 90, 120, 255)))
+    }
+    const errors is patch.apply(^s, 1, batch)
+    if @length(errors) > 0 then @panic(errors[0])
+}
+
+function main() {
+    const args is process.args()
+    const count is @int(args[2])
+    var s is Scene.new()
+    var layout is Layout.new()
+    const source is file.read(args[1]) as string else { @panic("cannot read the markup") }
+    const doc is markup.load(^s, source, 1280, 720)
+    if doc.error != "" then @panic(doc.error)
+    if not host.displayOpen() or not host.windowOpen(1280, 720) or not host.canvasOpen(1280, 720) then @panic(host.displayError())
+    clock.sleep(200000)
+    show(^s, ^layout, doc.root)
+    clock.sleep(800000)
+    clock.mark("ready 0\n")
+    clock.sleep(1000000)
+    each what in ["one", "all"] {
+        const total is if what == "all" then 10 else 120
+        const gap is if what == "all" then 33000 else 16000
+        clock.mark("{what}-start 0\n")
+        for step while step < total do step += 1 {
+            const began is time.monotonic()
+            if what == "all" then changeAll(^s, step, count) else changeOne(^s, step, count)
+            show(^s, ^layout, doc.root)
+            clock.sleep(gap - (time.monotonic() - began) // 1000)
+        }
+        clock.mark("{what}-end {total}\n")
+        clock.sleep(200000)
+    }
+}
+
+main()

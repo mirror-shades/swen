@@ -1,0 +1,450 @@
+module host from "../host.zig"
+module markup from "../markup.doxa"
+module paint from "../paint.doxa"
+module layout_test from "./layout_test.doxa"
+import Scene, Kind, NONE, rgba from "../scene.doxa"
+import Layout from "../layout.doxa"
+
+const W is 160
+const H is 120
+
+function red(v :: int) returns int {
+    return v // 65536 % 256
+}
+
+function blue(v :: int) returns int {
+    return v % 256
+}
+
+# The canvas's size in pixels, which are more than its units on a finer screen.
+function pixelsOf(units :: int) returns int {
+    return @int(@float(units) * host.scaleNow() + 0.5)
+}
+
+function snapshot() returns int[] {
+    var out :: int[] is []
+    const wide is pixelsOf(W)
+    const high is pixelsOf(H)
+    for y while y < high do y += 1 {
+        for x while x < wide do x += 1 {
+            @push(out, host.pixel(x, y))
+        }
+    }
+    return out
+}
+
+# A small deterministic generator, so a failure can be repeated.
+function pick(^seed :: int, count :: int) returns int {
+    seed is (seed * 1103515245 + 12345) % 2147483648
+    return seed // 65536 % count
+}
+
+function mutate(^s :: Scene, ^seed :: int, desktop :: int) {
+    const n is pick(^seed, s.slots())
+    const free is s.kind[n] == .Free
+    if free or n == desktop or s.parent[n] == NONE then {
+        const kinds is [Kind.Rect, Kind.Text, Kind.Transform, Kind.Container]
+        const fresh is s.create(kinds[pick(^seed, 4)], 0)
+        s.setPosition(fresh, @float(pick(^seed, 120)) + 0.5, @float(pick(^seed, 90)))
+        if s.kind[fresh] != .Text then s.setSize(fresh, @float(5 + pick(^seed, 60)), @float(5 + pick(^seed, 60)))
+        s.setFill(fresh, rgba(pick(^seed, 256), pick(^seed, 256), 40, 128 + pick(^seed, 128)))
+        s.setBody(fresh, "wj {pick(^seed, 100)}")
+        var under is pick(^seed, s.slots())
+        const usable is s.kind[under] != .Free and s.kind[under] != .Text and s.isInside(under, desktop)
+        if not usable then under is desktop
+        s.insert(under, fresh, pick(^seed, 4) - 1)
+        return
+    }
+    const what is pick(^seed, 11)
+    if what == 0 then s.setPosition(n, @float(pick(^seed, 150)) - 10.0, @float(pick(^seed, 110)) - 10.25)
+    if what == 1 then s.setFill(n, rgba(pick(^seed, 256), 90, pick(^seed, 256), 255))
+    if what == 2 then s.setOpacity(n, @float(pick(^seed, 5)) / 4.0)
+    if what == 3 then s.setZ(n, pick(^seed, 3))
+    if what == 4 then s.setVisible(n, not s.visible[n])
+    if what == 5 and s.kind[n] != .Text then s.setClip(n, not s.clip[n])
+    if what == 6 then s.setRadius(n, @float(pick(^seed, 20)))
+    if what == 7 and s.kind[n] == .Transform then s.setMatrix(n, 0.8, 0.6, -0.6, 0.8, @float(pick(^seed, 20)), 0.0)
+    if what == 8 then s.setBody(n, "gy {pick(^seed, 1000)}")
+    if what == 9 and s.count() > 25 then s.remove(n)
+    if what == 10 then {
+        const under is pick(^seed, s.slots())
+        const usable is s.kind[under] != .Free and s.kind[under] != .Text and s.isInside(under, desktop)
+        if usable then s.insert(under, n, pick(^seed, 4) - 1)
+    }
+}
+
+# Cairo rounds an antialiased blend differently under a different clip, so equal
+# means within 4 levels in every channel. A lost glyph edge is off by up to 45.
+function alike(a :: int, b :: int) returns tetra {
+    var x is a
+    var y is b
+    for i while i < 4 do i += 1 {
+        const d is x % 256 - y % 256
+        if d > 4 or d < -4 then return false
+        x is x // 256
+        y is y // 256
+    }
+    return true
+}
+
+# On screens of any scale.
+public function scaled(first_seed :: int) {
+    each scale in [1.25, 1.5, 2.0] {
+        @assert(host.setScale(scale), "scale")
+        repaint(first_seed)
+        if scale == 2.0 then likeCairo(first_seed)
+    }
+    host.setScale(1.0)
+}
+
+# Repainting only the damage must leave the same pixels as painting it all.
+public function repaint(first_seed :: int) {
+    var seed is first_seed
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    @assert(host.canvasOpen(W, H), "canvas")
+    for i while i < 120 do i += 1 {
+        for k while k < 3 do k += 1 {
+            mutate(^s, ^seed, doc.desktop)
+        }
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        layout_test.expectFresh(^s, ^layout, doc.root, 160.0, 120.0, "seed {first_seed} step {i}")
+        if i % 4 == 0 then {
+            const partial is snapshot()
+            @assert(host.canvasOpen(W, H), "canvas")
+            var blank is Layout.new()
+            paint.refresh(^s, ^blank, doc.root, 160.0, 120.0)
+            const full is snapshot()
+            each v at p in partial {
+                if v != full[p] and not alike(v, full[p]) then {
+                    @panic("scale {host.scaleNow()} seed {first_seed} step {i}: pixel {p % pixelsOf(W)},{p // pixelsOf(W)} is {v} after a partial repaint, {full[p]} after a full one")
+                }
+            }
+        }
+    }
+    @assert(host.canvasOk(), "cairo reported an error")
+}
+
+# Random changes with a move to a new block after every few. The canvas is
+# carried from block to block, so a mistake in taking it over stays visible.
+public function moves(first_seed :: int, turns :: int) {
+    var seed is first_seed
+    var kept is Scene.new()
+    const doc is markup.load(^kept, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    @assert(host.canvasOpen(W, H), "canvas")
+    {
+        var layout is Layout.new()
+        paint.refresh(^kept, ^layout, doc.root, 160.0, 120.0)
+    }
+    var root is doc.root
+    for i while i < turns do i += 1 {
+        root is movedTurn(^kept, root, ^seed, "seed {first_seed} move {i}", i % 5 == 4)
+    }
+    @assert(host.canvasOk(), "cairo reported an error")
+}
+
+function movedTurn(^kept :: Scene, start :: int, ^seed :: int, where_ :: string, compare :: tetra) returns int {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const nodes is kept.count()
+    const root is kept.moveTo(^s, start)
+    @assert(s.count() == nodes and kept.count() == 0, "{where_}: nodes lost")
+    paint.adopt(^s, ^layout, root, 160.0, 120.0)
+    const none is paint.refresh(^s, ^layout, root, 160.0, 120.0)
+    @assert(@length(none) == 0, "{where_}: repainted {none}")
+
+    const changes is pick(^seed, 6)
+    for k while k < changes do k += 1 {
+        mutate(^s, ^seed, s.first[root])
+        if pick(^seed, 2) == 0 then paint.refresh(^s, ^layout, root, 160.0, 120.0)
+    }
+    paint.refresh(^s, ^layout, root, 160.0, 120.0)
+    layout_test.expectFresh(^s, ^layout, root, 160.0, 120.0, where_)
+    if compare then {
+        const carried is snapshot()
+        @assert(host.canvasOpen(W, H), "canvas")
+        var blank is Layout.new()
+        paint.refresh(^s, ^blank, root, 160.0, 120.0)
+        const full is snapshot()
+        each v at p in carried {
+            if v != full[p] and not alike(v, full[p]) then {
+                @panic("{where_}: pixel {p % W},{p // W} is {v}, {full[p]} after a full repaint")
+            }
+        }
+    }
+    return s.moveTo(^kept, root)
+}
+
+function words(from_x :: float, x :: float, y :: float) {
+    host.paintBegin(from_x, 0.0, 160.0, 120.0, true)
+    host.setMatrix(1.0, 0.0, 0.0, 1.0, x, y)
+    host.drawText("gy 858", 16.0, 4294967295, 1.0)
+    host.paintEnd()
+}
+
+# Repainting any part of a text leaves it as it was, wherever it sits.
+function partOfText() {
+    each x in [40.0, 40.25, 40.5, 40.75] {
+        each y in [40.0, 40.5] {
+            words(0.0, x, y)
+            const whole is snapshot()
+            for cut is 38 while cut < 95 do cut += 1 {
+                words(@float(cut), x, y)
+                each v at p in snapshot() {
+                    if not alike(v, whole[p]) then @panic("text at {x},{y} repainted from {cut}: pixel {p % W},{p // W} is {v}, not {whole[p]}")
+                }
+            }
+        }
+    }
+}
+
+# What is drawn without Cairo looks as if Cairo had drawn it. Where letters touch or
+# a clip's edge cuts several boxes the two mix differently, so a few pixels may be
+# further apart.
+public function likeCairo(first_seed :: int) {
+    var seed is first_seed
+    var s is Scene.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    for i while i < 150 do i += 1 {
+        mutate(^s, ^seed, doc.desktop)
+        const n is pick(^seed, s.slots())
+        if s.kind[n] != .Free and s.parent[n] != NONE and n != doc.desktop then s.setPosition(n, @float(pick(^seed, 120)), @float(pick(^seed, 90)))
+        if i % 10 == 9 then {
+            var pictures :: int[][] is []
+            each only in [false, true] {
+                host.drawWithCairo(only)
+                @assert(host.canvasOpen(W, H), "canvas")
+                var layout is Layout.new()
+                paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+                @push(pictures, snapshot())
+            }
+            host.drawWithCairo(false)
+            var apart is 0
+            for p while p < @length(pictures[0]) do p += 1 {
+                if not alike(pictures[0][p], pictures[1][p]) then apart += 1
+            }
+            @assert(apart < 100 * @length(pictures[0]) // (W * H), "seed {first_seed} step {i}: {apart} pixels differ from Cairo's")
+        }
+    }
+    @assert(host.canvasOk(), "cairo reported an error")
+}
+
+# What lies under an opaque box is not painted again, and what is on top is.
+function covered() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) nodes [
+        text \{ id under position (20, 20) text_size 12 body \"a\" color (255, 255, 255, 255) \}
+        rect \{ id box size (100, 100) radius 10 background (255, 0, 0, 255) nodes [
+            text \{ id on position (40, 40) text_size 12 body \"a\" color (255, 255, 255, 255) \}
+        ] \}
+        rect \{ id dot size (4, 4) position (60, 60) background (0, 255, 0, 255) \}
+    ] \} \}", W, H)
+    @assert(doc.error == "", doc.error)
+    @assert(host.canvasOpen(W, H), "canvas")
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+
+    const under is s.find(0, "under")
+    const box is s.find(0, "box")
+    s.setBody(under, "bbb")
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) == 0, "a covered change paints nothing")
+    s.setInk(under, rgba(9, 9, 9, 255))
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) == 0, "nor does a covered color")
+    s.setBody(s.find(0, "on"), "bbb")
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) > 0, "what is on top is painted")
+    s.setBody(under, "cc")
+    s.setFill(box, rgba(255, 0, 0, 128))
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) > 0, "nothing covers any more")
+    s.setBody(under, "dd")
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) > 0, "a see-through box covers nothing")
+    s.setFill(box, rgba(255, 0, 0, 255))
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    s.setZ(under, 1)
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) > 0, "raised above the box")
+    s.setBody(under, "ee")
+    @assert(@length(paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)) > 0, "changed above the box")
+}
+
+# Small changes far apart stay apart, and there are never too many areas.
+function scattered() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) \} \}", W, H)
+    for i while i < 200 do i += 1 {
+        const dot is s.create(.Rect, 0)
+        s.setSize(dot, 2.0, 2.0)
+        s.setPosition(dot, @float(i % 20 * 8), @float(i // 20 * 8))
+        s.insert(doc.desktop, dot, -1)
+    }
+    @assert(host.canvasOpen(W, H), "canvas")
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    each many in [20, 50, 200] {
+        for i while i < many do i += 1 {
+            s.setFill(s.first[doc.desktop] + i * 200 // many, rgba(many, 2, 3, 255))
+        }
+        const damage is paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        const areas is @length(damage) // 4
+        var pixels is 0.0
+        for d while d < @length(damage) do d += 4 {
+            pixels += (damage[d + 2] - damage[d]) * (damage[d + 3] - damage[d + 1])
+        }
+        if many == 20 then @assert(areas > 1 and pixels < 4000.0, "20 changes damage {pixels} pixels")
+        @assert(areas <= 32, "{many} changes damage {areas} areas")
+    }
+}
+
+# Sizes that nobody would choose, and more layers inside each other than there is
+# room for.
+function odd() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) \} \}", W, H)
+    @assert(host.canvasOpen(W, H), "canvas")
+    each size in [0.0, 0.001, 0.4, 1.0, 25.0, 129.0, 5000000.0, 1000000000000.0] {
+        each radius in [0.0, 0.0001, 0.3, 12.5, 64.0, 65.0, 1000000000.0] {
+            for turn while turn < 2 do turn += 1 {
+                const box is s.create(.Rect, 0)
+                s.setSize(box, if turn == 0 then size else 30.0, if turn == 0 then 30.0 else size)
+                s.setPosition(box, 5.0, if size > 1000.0 then -100000.0 else 5.0)
+                s.setRadius(box, radius)
+                s.setClip(box, true)
+                s.setFill(box, rgba(9, 200, 9, 200))
+                const inner is s.create(.Rect, 0)
+                s.setSize(inner, 200.0, 200.0)
+                s.setFill(inner, rgba(200, 9, 9, 100))
+                s.insert(box, inner, -1)
+                s.insert(doc.desktop, box, -1)
+                paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+                s.remove(box)
+            }
+        }
+    }
+    var under is doc.desktop
+    for i while i < 100 do i += 1 {
+        const next is s.create(.Rect, 0)
+        s.setSize(next, 160.0, 120.0)
+        s.setRadius(next, 80.5)
+        s.setClip(next, true)
+        s.setOpacity(next, 0.9)
+        s.insert(under, next, -1)
+        under is next
+    }
+    const last is s.create(.Rect, 0)
+    s.setSize(last, 160.0, 120.0)
+    s.setFill(last, rgba(255, 0, 0, 255))
+    s.insert(under, last, -1)
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    @assert(red(host.pixel(80, 60)) > 0, "still drawn")
+    s.remove(s.first[doc.desktop])
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    @assert(host.pixel(80, 60) == 4278190335 and host.canvasOk(), "the background again")
+}
+
+# A picture at scale 2 is the one at scale 1 of everything twice as large, and a text
+# keeps its size to within the pixels that its letters stand on.
+function doubled() {
+    var pictures :: int[][] is []
+    var widths :: float[] is []
+    each scale in [1.0, 2.0] {
+        const by is 3.0 - scale
+        host.setScale(scale)
+        var s is Scene.new()
+        var layout is Layout.new()
+        const doc is markup.load(^s, "root \{ system \{\} desktop \{ background (30, 60, 90, 255) \} \}", W, H)
+        s.setSize(doc.desktop, 80.0 * by, 60.0 * by)
+        const box is s.create(.Rect, 0)
+        s.setSize(box, 50.5 * by, 30.0 * by)
+        s.setPosition(box, 10.0 * by, 5.0 * by)
+        s.setRadius(box, 7.0 * by)
+        s.setClip(box, true)
+        s.setOpacity(box, 0.75)
+        s.setFill(box, rgba(200, 90, 20, 255))
+        s.insert(doc.desktop, box, -1)
+        const word is s.create(.Text, 0)
+        s.setTextSize(word, 14.0 * by)
+        s.setBody(word, "Mixed gy")
+        s.setPosition(word, 6.0 * by, 4.0 * by)
+        s.setInk(word, rgba(255, 255, 255, 255))
+        s.insert(box, word, -1)
+        @assert(host.canvasOpen(@int(80.0 * by), @int(60.0 * by)), "canvas")
+        paint.refresh(^s, ^layout, doc.root, 80.0 * by, 60.0 * by)
+        @push(widths, s.w[word] / by)
+        var out :: int[] is []
+        for y while y < 120 do y += 1 {
+            for x while x < 160 do x += 1 {
+                @push(out, host.pixel(x, y))
+            }
+        }
+        @push(pictures, out)
+        if scale == 2.0 then {
+            # Another screen: the text is measured again and nothing else is needed.
+            host.setScale(1.5)
+            s.remeasure()
+            @assert(host.canvasOpen(80, 60), "canvas")
+            s.move(doc.root)
+            paint.refresh(^s, ^layout, doc.root, 80.0, 60.0)
+            const carried is snapshot()
+            var blank is Layout.new()
+            @assert(host.canvasOpen(80, 60), "canvas")
+            paint.refresh(^s, ^blank, doc.root, 80.0, 60.0)
+            each v at p in snapshot() {
+                if not alike(v, carried[p]) then @panic("a new scale: pixel {p % 240},{p // 240} is {carried[p]}, not {v}")
+            }
+        }
+    }
+    host.setScale(1.0)
+    @assert(widths[0] == widths[1], "widths {widths}")
+    each v at p in pictures[0] {
+        if v != pictures[1][p] then @panic("scale 2: pixel {p % 160},{p // 160} is {pictures[1][p]}, not {v}")
+    }
+}
+
+public function run() {
+    odd()
+    doubled()
+    covered()
+    scattered()
+    @assert(host.canvasOpen(W, H), "canvas")
+    partOfText()
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) nodes [
+        rect \{ id top size (20, 20) position (10, 10) background (255, 0, 0, 255) \}
+        container \{ opacity 0.5 nodes [
+            rect \{ size (30, 30) position (60, 10) background (0, 255, 0, 255) \}
+            rect \{ size (30, 30) position (70, 20) background (255, 0, 0, 255) \}
+        ] \}
+        rect \{ size (40, 40) position (100, 60) clip true radius 20 background (0, 0, 0, 255) nodes [
+            rect \{ size (40, 40) background (255, 255, 255, 255) \}
+        ] \}
+        rect \{ size (20, 20) position (130, 10) opacity 0.5 background (255, 255, 255, 255) \}
+        text \{ id words position (5, 60) text_size 30 color (255, 255, 255, 255) body \"MMM\" \}
+    ] \} \}", W, H)
+    @assert(doc.error == "", doc.error)
+    @assert(host.canvasOpen(W, H), "canvas")
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+
+    @assert(host.pixel(20, 20) == 4294901760, "opaque red")
+    @assert(host.pixel(50, 50) == 4278190335, "background")
+    # group opacity: the red square hides the green one before blending
+    const mixed is host.pixel(75, 25)
+    @assert(red(mixed) > 125 and red(mixed) < 130 and mixed // 256 % 256 == 0, "group opacity: {mixed}")
+    const faded is host.pixel(140, 20)
+    @assert(red(faded) > 125 and red(faded) < 130 and blue(faded) == 255, "one faded node: {faded}")
+    @assert(host.pixel(120, 80) == 4294967295, "inside a rounded clip")
+    @assert(host.pixel(101, 61) == 4278190335, "outside a rounded clip")
+    var inked is 0
+    for x is 5 while x < 80 do x += 1 {
+        if red(host.pixel(x, 75)) > 200 then inked += 1
+    }
+    @assert(inked > 5, "text was drawn")
+
+    # invalid UTF-8 is skipped and does not break later drawing
+    s.setBody(s.find(0, "words"), @pack([0xFF, 0xFE]))
+    s.setFill(s.find(0, "top"), rgba(0, 0, 0, 255))
+    paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    @assert(host.canvasOk(), "still usable")
+    @assert(host.pixel(20, 20) == 4278190080, "repainted black")
+    @assert(blue(host.pixel(20, 75)) == 255 and red(host.pixel(20, 75)) == 0, "old text cleared")
+}

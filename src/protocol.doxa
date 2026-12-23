@@ -1,0 +1,215 @@
+# What the messages between Swen and an app say (protocol.md). Both ends use
+# this file, so an op is written and read side by side.
+#
+# Neither end puts a batch together in memory: an app writes each op straight
+# into the message, and Swen applies each as it reads it. wire.zig does the bytes.
+
+module patch from "./patch.doxa"
+module wire from "./wire.zig"
+import Patch, Op from "./patch.doxa"
+import Scene, NONE from "./scene.doxa"
+
+public const VERSION is 3
+
+# From an app.
+public const HELLO is 1   # version, name
+public const OPEN is 2    # markup of one app
+public const BATCH is 3   # number, ops to the end
+public const CLOSE is 4
+
+# From Swen.
+public const WELCOME is 101   # version, screen width, height, nodes and bytes of text allowed
+public const REJECTED is 102  # number, why
+public const SHOWN is 103     # number
+public const EVENT is 104     # which, the node's number (or -1 and its text), details
+
+# What an event can be, and its details. Places are x and y from the app's corner.
+public const PRESSED is 1   # x, y, button, modifiers
+public const RELEASED is 2  # the same; on the app itself if the pointer has left what was pressed
+public const MOVED is 3     # x, y
+public const LEFT is 4
+public const SCROLLED is 5  # x, y, steps right, steps down
+public const KEY is 6       # place on the keyboard, meaning, modifiers, 0 let go or 1 pressed or 2 repeated
+public const TYPED is 7     # text, without control characters
+public const FOCUSED is 8   # 1 if the keyboard is now the app's, 0 if not
+
+# The meaning of some keys. Those that write something mean their character.
+public const ENTER is 13
+public const ESCAPE is 27
+public const BACKSPACE is 8
+public const TAB is 9
+public const SPACE is 32
+public const RIGHT is 1073741903
+public const LEFTWARD is 1073741904
+public const DOWN is 1073741905
+public const UP is 1073741906
+public const PAGE_UP is 1073741899
+public const PAGE_DOWN is 1073741902
+public const HOME is 1073741898
+public const END is 1073741901
+
+# The ops in the order their numbers have on the wire, from 1.
+const OPS is [
+    Op.SetText, Op.SetBackground, Op.SetForeground, Op.SetPosition, Op.SetSize, Op.SetTransform,
+    Op.SetVisibility, Op.SetProperty, Op.InsertChild, Op.RemoveNode, Op.ReplaceChildren,
+]
+
+function numbersIn(op :: Op) returns int {
+    if op == .SetPosition or op == .SetSize then return 2
+    if op == .SetTransform then return 6
+    return 0
+}
+
+function hasText(op :: Op) returns tetra {
+    return op == .SetText or op == .SetProperty or op == .InsertChild or op == .ReplaceChildren
+}
+
+function hasValue(op :: Op) returns tetra {
+    return op == .SetBackground or op == .SetForeground or op == .SetVisibility or op == .InsertChild
+}
+
+# ---- an app's side: `startBatch`, any number of ops, `wire.finish()`
+
+public function startBatch(peer :: int, number :: int) {
+    wire.begin(peer, BATCH)
+    wire.putInt(number)
+}
+
+# These name a node by its number. For one named by a text there is `add`.
+public function setText(node :: int, text :: string) {
+    wire.putInt(1)
+    wire.putInt(node)
+    wire.putText(text)
+}
+
+public function setBackground(node :: int, color :: int) {
+    wire.putInt(2)
+    wire.putInt(node)
+    wire.putInt(color)
+}
+
+public function setForeground(node :: int, color :: int) {
+    wire.putInt(3)
+    wire.putInt(node)
+    wire.putInt(color)
+}
+
+public function setPosition(node :: int, x :: float, y :: float) {
+    wire.putInt(4)
+    wire.putInt(node)
+    wire.putFloat(x)
+    wire.putFloat(y)
+}
+
+public function setSize(node :: int, w :: float, h :: float) {
+    wire.putInt(5)
+    wire.putInt(node)
+    wire.putFloat(w)
+    wire.putFloat(h)
+}
+
+public function setVisibility(node :: int, visible :: tetra) {
+    wire.putInt(7)
+    wire.putInt(node)
+    wire.putInt(if visible then 1 else 0)
+}
+
+public function setProperty(node :: int, key :: string, value :: string) {
+    wire.putInt(8)
+    wire.putInt(node)
+    wire.putText(key)
+    wire.putText(value)
+}
+
+public function insertChild(parent :: int, index :: int, nodes :: string) {
+    wire.putInt(9)
+    wire.putInt(parent)
+    wire.putText(nodes)
+    wire.putInt(index)
+}
+
+public function removeNode(node :: int) {
+    wire.putInt(10)
+    wire.putInt(node)
+}
+
+public function replaceChildren(parent :: int, nodes :: string) {
+    wire.putInt(11)
+    wire.putInt(parent)
+    wire.putText(nodes)
+}
+
+# Any op, and any kind of id.
+public function add(p :: Patch) {
+    for i while i < @length(OPS) do i += 1 {
+        if OPS[i] == p.op then wire.putInt(i + 1)
+    }
+    # A number for an id, or -1 and then its text.
+    wire.putInt(p.number)
+    if p.number < 0 then wire.putText(p.node)
+    if p.op == .SetProperty then wire.putText(p.key)
+    if hasText(p.op) then wire.putText(p.text)
+    if hasValue(p.op) then wire.putInt(p.value)
+    for k while k < numbersIn(p.op) do k += 1 {
+        wire.putFloat(if k < @length(p.numbers) then p.numbers[k] else 0.0)
+    }
+}
+
+public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
+    startBatch(peer, number)
+    for i while i < @length(batch) do i += 1 {
+        add(batch[i])
+    }
+    wire.finish()
+}
+
+# ---- Swen's side
+
+# Applies the ops of a batch, after its number, as patch.apply does. If the
+# message is malformed, `wire.takenWhole()` is false afterwards; what came before
+# the fault has been applied, and the caller drops the app with all its nodes.
+public function applyBatch(^scene :: Scene, owner :: int) returns string[] {
+    var errors :: string[] is []
+    var i is 0
+    # Shared, as making an empty one for each op costs more than most ops.
+    const none :: float[] is []
+    while not wire.takenWhole() {
+        const code is wire.takeInt()
+        if wire.spoiled() or code < 1 or code > @length(OPS) then {
+            wire.spoil()
+            return errors
+        }
+        const op is OPS[code - 1]
+        const said is wire.takeInt()
+        const number is if said < 0 then NONE else said
+        if number != NONE and (op == .SetBackground or op == .SetForeground) then {
+            const value is wire.takeColor()
+            if wire.spoiled() then return errors
+            const error is patch.recolor(^scene, owner, op == .SetForeground, number, value)
+            if error != "" then @push(errors, patch.complaint(i, number, "", error))
+            i += 1
+            continue
+        }
+        const node is if number == NONE then wire.takeText() else ""
+        const key is if op == .SetProperty then wire.takeText() else ""
+        const text is if hasText(op) then wire.takeText() else ""
+        var value is 0
+        if op == .SetBackground or op == .SetForeground then value is wire.takeColor()
+        else if hasValue(op) then value is wire.takeInt()
+        var error is ""
+        if numbersIn(op) == 0 then {
+            if wire.spoiled() then return errors
+            error is patch.perform(^scene, owner, op, number, node, key, text, value, none)
+        } else {
+            var numbers :: float[] is []
+            for k while k < numbersIn(op) do k += 1 {
+                @push(numbers, wire.takeFloat())
+            }
+            if wire.spoiled() then return errors
+            error is patch.perform(^scene, owner, op, number, node, key, text, value, numbers)
+        }
+        if error != "" then @push(errors, patch.complaint(i, number, node, error))
+        i += 1
+    }
+    return errors
+}

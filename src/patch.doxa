@@ -1,0 +1,264 @@
+# Patch ops: how an app changes its part of the scene (contract.md, section 6).
+#
+# A batch is an ordinary value in the arena of whoever builds it. Applying it
+# writes scalars and pooled text into the scene, so nothing of the batch has to
+# outlive the frame that received it.
+
+module markup from "./markup.doxa"
+import Scene, Kind, NONE, DESKTOP, inRange, X, Y, WIDTH, HEIGHT, MATRIX, FIXED from "./scene.doxa"
+
+public enum Op {
+    SetText, SetBackground, SetForeground, SetPosition, SetSize, SetTransform,
+    SetVisibility, SetProperty, InsertChild, RemoveNode, ReplaceChildren,
+}
+
+public struct Patch {
+    public op :: Op,
+    # The target's id, within the calling app.
+    public node :: string,
+    # The same as a number, or NONE when `node` says it.
+    public number :: int,
+    # Text, a property's value, or nodes as markup.
+    public text :: string,
+    # A property's name.
+    public key :: string,
+    public numbers :: float[],
+    # A color, a child index or a truth value.
+    public value :: int,
+}
+
+function make(op :: Op, node :: string, text :: string, numbers :: float[], value :: int) returns Patch {
+    return $Patch { op is op, node is node, number is NONE, text is text, key is "", numbers is numbers, value is value }
+}
+
+# The same op for the node whose id is a number: `byNumber(17, setText("", "hello"))`.
+public function byNumber(number :: int, p :: Patch) returns Patch {
+    var q is p
+    q.number is number
+    return q
+}
+
+public function setText(node :: string, text :: string) returns Patch {
+    return make(.SetText, node, text, [], 0)
+}
+
+public function setBackground(node :: string, color :: int) returns Patch {
+    return make(.SetBackground, node, "", [], color)
+}
+
+public function setForeground(node :: string, color :: int) returns Patch {
+    return make(.SetForeground, node, "", [], color)
+}
+
+public function setPosition(node :: string, x :: float, y :: float) returns Patch {
+    return make(.SetPosition, node, "", [x, y], 0)
+}
+
+public function setSize(node :: string, w :: float, h :: float) returns Patch {
+    return make(.SetSize, node, "", [w, h], 0)
+}
+
+public function setTransform(node :: string, matrix :: float[]) returns Patch {
+    return make(.SetTransform, node, "", matrix, 0)
+}
+
+public function setVisibility(node :: string, visible :: tetra) returns Patch {
+    return make(.SetVisibility, node, "", [], if visible then 1 else 0)
+}
+
+# `value` as markup spells it, such as "0.5" or "(10, 20)".
+public function setProperty(node :: string, key :: string, value :: string) returns Patch {
+    return $Patch { op is Op.SetProperty, node is node, number is NONE, text is value, key is key, numbers is [], value is 0 }
+}
+
+# `nodes` is markup, as it would stand inside `nodes [ ]`.
+public function insertChild(parent :: string, index :: int, nodes :: string) returns Patch {
+    return make(.InsertChild, parent, nodes, [], index)
+}
+
+public function removeNode(node :: string) returns Patch {
+    return make(.RemoveNode, node, "", [], 0)
+}
+
+public function replaceChildren(parent :: string, nodes :: string) returns Patch {
+    return make(.ReplaceChildren, parent, nodes, [], 0)
+}
+
+# Applies a batch for `owner`, in order. An invalid op is skipped and the rest
+# still apply; the result says what was wrong with each one skipped. Nothing is
+# drawn until the caller makes a frame, so a batch appears all at once.
+public function apply(^scene :: Scene, owner :: int, batch :: Patch[]) returns string[] {
+    var errors :: string[] is []
+    # By index, as `each` would copy every patch, which costs more than applying it.
+    for i while i < @length(batch) do i += 1 {
+        const error is perform(^scene, owner, batch[i].op, batch[i].number, batch[i].node, batch[i].key, batch[i].text, batch[i].value, batch[i].numbers)
+        if error != "" then @push(errors, complaint(i, batch[i].number, batch[i].node, error))
+    }
+    return errors
+}
+
+public function complaint(i :: int, number :: int, node :: string, error :: string) returns string {
+    const name is if number == NONE then "'" + node + "'" else "{number}"
+    return "op {i} on {name}: {error}"
+}
+
+# Applies one op, given as the fields of a Patch. Returns what is wrong with it,
+# or "". They come apart because putting them together costs more than most ops.
+public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int, node :: string, key :: string, text :: string, value :: int, numbers :: float[]) returns string {
+    # Looking the id up among the owner's nodes is what keeps apps apart:
+    # another app's node cannot be named at all.
+    const s is if number == NONE then scene.find(owner, node) else scene.findNumber(owner, number)
+    if s == NONE then return "no such node"
+    const kind is scene.kind[s]
+    for i while i < @length(numbers) do i += 1 {
+        if not inRange(numbers[i]) then return "number out of range"
+    }
+
+    # Where an app is, and that it stays within its bounds, is not up to it.
+    if isSurface(^scene, s) then {
+        const placed is what == .SetPosition or (what == .SetProperty and (key == "position" or key == "z"))
+        if placed then return "an app cannot place itself"
+        if what == .SetProperty and key == "clip" then return "an app is always clipped"
+        if what == .SetProperty and key == "hittest" then return "clicks cannot go through an app"
+    }
+
+    match what {
+        .SetText then {
+            if kind != .Text then return "not a text node"
+            const full is scene.refusal(owner, 0, @length(text) - @length(scene.body(s)))
+            if full != "" then return full
+            scene.setBody(s, text)
+        },
+        .SetBackground then {
+            return applyColor(^scene, s, false, value)
+        },
+        .SetForeground then {
+            return applyColor(^scene, s, true, value)
+        },
+        .SetPosition then {
+            if @length(numbers) != 2 then return "needs two numbers"
+            scene.setPosition(s, numbers[0], numbers[1])
+            scene.follow(s, X, FIXED)
+            scene.follow(s, Y, FIXED)
+        },
+        .SetSize then {
+            if kind != .Rect and kind != .Container then return "this node has no size to set"
+            if @length(numbers) != 2 then return "needs two numbers"
+            if numbers[0] < 0.0 or numbers[1] < 0.0 then return "a size cannot be negative"
+            scene.setSize(s, numbers[0], numbers[1])
+            scene.follow(s, WIDTH, FIXED)
+            scene.follow(s, HEIGHT, FIXED)
+        },
+        .SetTransform then {
+            if kind != .Transform then return "not a transform"
+            if @length(numbers) != 6 then return "needs six numbers"
+            scene.setMatrix(s, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5])
+            for k while k < 6 do k += 1 {
+                scene.follow(s, MATRIX + k, FIXED)
+            }
+        },
+        .SetVisibility then {
+            scene.setVisible(s, value != 0)
+        },
+        .SetProperty then {
+            return markup.setProperty(^scene, s, key, text)
+        },
+        .InsertChild then {
+            if kind == .Text then return "a text node has no children"
+            return markup.loadNodes(^scene, owner, s, value, text)
+        },
+        .RemoveNode then {
+            if isSurface(^scene, s) then return "an app cannot remove its own root"
+            scene.remove(s)
+        },
+        .ReplaceChildren then {
+            if kind == .Text then return "a text node has no children"
+            return replaceAll(^scene, owner, s, text)
+        },
+    }
+    return ""
+}
+
+# SetBackground, or SetForeground for a text, on a node named by a number. The
+# same as `perform`, at a third of the cost: colors come by the thousand.
+public function recolor(^scene :: Scene, owner :: int, ofText :: tetra, number :: int, value :: int) returns string {
+    const s is scene.findNumber(owner, number)
+    if s == NONE then return "no such node"
+    return applyColor(^scene, s, ofText, value)
+}
+
+function applyColor(^scene :: Scene, s :: int, ofText :: tetra, value :: int) returns string {
+    if ofText and scene.kind[s] != .Text then return "not a text node"
+    if not ofText and scene.kind[s] != .Rect then return "not a rect"
+    if not isColor(value) then return "not a color"
+    if ofText then scene.setInk(s, value) else scene.setFill(s, value)
+    return ""
+}
+
+# The new children may reuse the ids of the old, so the old ones go first and
+# come back if the new ones turn out to be invalid.
+function replaceAll(^scene :: Scene, owner :: int, s :: int, nodes :: string) returns string {
+    # The desktop's, so that it does not count as one of the owner's nodes.
+    const aside is scene.create(.Container, DESKTOP)
+    var old_nodes is 0
+    var old_text is 0
+    var ids :: string[] is []
+    var id_numbers :: int[] is []
+    var slots :: int[] is []
+    while scene.first[s] != NONE {
+        const child is scene.first[s]
+        scene.insert(aside, child, -1)
+        hideIds(^scene, child, ^slots, ^ids, ^id_numbers)
+        weigh(^scene, child, ^old_nodes, ^old_text)
+    }
+    # Both are there for a moment, and only the new have to fit.
+    scene.spare(old_nodes, old_text)
+    const error is markup.loadNodes(^scene, owner, s, -1, nodes)
+    scene.spare(0, 0)
+    if error != "" then {
+        each slot at i in slots {
+            if id_numbers[i] == NONE then scene.setId(slot, ids[i]) else scene.setNumber(slot, id_numbers[i])
+        }
+        while scene.first[aside] != NONE {
+            scene.insert(s, scene.first[aside], -1)
+        }
+    }
+    scene.remove(aside)
+    return error
+}
+
+# How many nodes hang from one, itself included, and the bytes of their text.
+function weigh(^scene :: Scene, s :: int, ^nodes :: int, ^bytes :: int) {
+    nodes += 1
+    bytes += @length(scene.body(s)) + @length(scene.id(s))
+    var c is scene.first[s]
+    while c != NONE {
+        weigh(^scene, c, ^nodes, ^bytes)
+        c is scene.next[c]
+    }
+}
+
+function hideIds(^scene :: Scene, s :: int, ^slots :: int[], ^ids :: string[], ^id_numbers :: int[]) {
+    if scene.isNamed(s) then {
+        @push(slots, s)
+        @push(ids, scene.id(s))
+        @push(id_numbers, scene.number[s])
+        scene.setId(s, "")
+    }
+    var c is scene.first[s]
+    while c != NONE {
+        hideIds(^scene, c, ^slots, ^ids, ^id_numbers)
+        c is scene.next[c]
+    }
+}
+
+# The desktop or an app's root: the top node of its owner's tree.
+function isSurface(^scene :: Scene, s :: int) returns tetra {
+    const parent is scene.parent[s]
+    if parent == NONE then return true
+    return scene.parent[parent] == NONE
+}
+
+function isColor(v :: int) returns tetra {
+    return v >= 0 and v <= 4294967295
+}

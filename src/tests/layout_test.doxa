@@ -1,0 +1,345 @@
+import Scene, NONE, DESKTOP from "../scene.doxa"
+import Layout from "../layout.doxa"
+
+function four(from_ :: float[], s :: int) returns float[] {
+    return @slice(from_, s * 4, 4)
+}
+
+function same(a :: float[], b :: float[]) returns tetra {
+    if @length(a) != @length(b) then return false
+    each v at i in a {
+        if v != b[i] then return false
+    }
+    return true
+}
+
+# What is kept must be exactly what laying out from nothing gives. Call it when
+# the layout is up to date.
+public function expectFresh(^scene :: Scene, ^kept :: Layout, root :: int, w :: float, h :: float, what :: string) {
+    var fresh is Layout.new()
+    fresh.update(^scene, root, w, h)
+    for s while s < scene.slots() do s += 1 {
+        @assert(same(four(kept.box, s), four(fresh.box, s)), "{what}: box of {s} is {four(kept.box, s)}, not {four(fresh.box, s)}")
+        @assert(same(kept.insideOf(^scene, s), fresh.insideOf(^scene, s)), "{what}: inside of {s} is {kept.insideOf(^scene, s)}, not {fresh.insideOf(^scene, s)}")
+        @assert(same(kept.reachOf(^scene, s), fresh.reachOf(^scene, s)), "{what}: reach of {s} is {kept.reachOf(^scene, s)}, not {fresh.reachOf(^scene, s)}")
+        expectChunks(^scene, ^kept, s, what)
+        const seen is fresh.reachOf(^scene, s)
+        if seen[2] > seen[0] then {
+            @assert(same(kept.world(s), fresh.world(s)), "{what}: matrix of {s}")
+        }
+    }
+}
+
+# The chunks of a node's children hold each of them once, in order, and their
+# bounds are exactly those of what is in them.
+function expectChunks(^scene :: Scene, ^kept :: Layout, p :: int, what :: string) {
+    if scene.kind[p] == .Free then return
+    var count is 0
+    var child is scene.first[p]
+    var c is scene.firstChunk(p)
+    var before is NONE
+    while c != NONE {
+        @assert(scene.chunk_owner[c] == p and scene.chunk_prev[c] == before, "{what}: links of chunk {c}")
+        @assert(scene.chunk_first[c] == child, "{what}: start of chunk {c}")
+        @assert(scene.chunk_count[c] > 0 and scene.chunk_count[c] <= 64, "{what}: size of chunk {c}")
+        var x0 is 1000000.0
+        var y0 is 1000000.0
+        var x1 is 0.0
+        var y1 is 0.0
+        for i while i < scene.chunk_count[c] do i += 1 {
+            @assert(scene.chunk[child] == c, "{what}: {child} is in chunk {scene.chunk[child]}, not {c}")
+            const r is kept.reachOf(^scene, child)
+            if r[2] > r[0] then {
+                if r[0] < x0 then x0 is r[0]
+                if r[1] < y0 then y0 is r[1]
+                if r[2] > x1 then x1 is r[2]
+                if r[3] > y1 then y1 is r[3]
+            }
+            child is scene.next[child]
+            count += 1
+        }
+        const wanted is if x1 > x0 then [x0, y0, x1, y1] else [0.0, 0.0, 0.0, 0.0]
+        # A hidden list's chunks wait until it is shown.
+        const seen is kept.holds(^scene, p)
+        @assert(not (seen and kept.stale[c]), "{what}: chunk {c} is stale but shown")
+        @assert(kept.stale[c] or same(four(kept.span, c), wanted), "{what}: chunk {c} spans {four(kept.span, c)}, not {wanted}")
+        before is c
+        c is scene.chunk_next[c]
+    }
+    if count > 0 then { @assert(child == NONE, "{what}: a child of {p} is in no chunk") }
+    else {
+        while child != NONE {
+            @assert(scene.chunk[child] == NONE, "{what}: {child} is in a chunk of its own")
+            count += 1
+            child is scene.next[child]
+        }
+        @assert(count <= 64, "{what}: {count} children and no chunks")
+    }
+}
+
+# The slow way to find what is under a point, to check the quick one.
+function hitSlowly(^scene :: Scene, ^l :: Layout, s :: int, px :: float, py :: float) returns int {
+    var c is scene.last(s)
+    while c != NONE {
+        const b is c * 4
+        if px >= l.box[b] and py >= l.box[b + 1] and px < l.box[b + 2] and py < l.box[b + 3] then return c
+        c is scene.prev[c]
+    }
+    return NONE
+}
+
+function draw(^seed :: int, count :: int) returns int {
+    seed is (seed * 1103515245 + 12345) % 2147483648
+    return seed // 65536 % count
+}
+
+# Long lists that grow, shrink, reorder and hide, checked after every frame.
+public function chunks(first_seed :: int) {
+    var seed is first_seed
+    var s is Scene.new()
+    var l is Layout.new()
+    const root is s.create(.Container, DESKTOP)
+    const one is s.create(.Container, DESKTOP)
+    const two is s.create(.Container, DESKTOP)
+    s.insert(root, one, -1)
+    s.insert(root, two, -1)
+    for turn while turn < 400 do turn += 1 {
+        const list is if draw(^seed, 3) == 0 then two else one
+        # Grow for a while, then shrink, and again.
+        const growing is turn // 100 % 2 == 0
+        const amount is 1 + draw(^seed, 12)
+        for k while k < amount do k += 1 {
+            const n is draw(^seed, s.slots())
+            const child is s.kind[n] == .Rect
+            const what is draw(^seed, 10)
+            if what < 4 and growing then {
+                const fresh is s.create(.Rect, DESKTOP)
+                s.setSize(fresh, @float(1 + draw(^seed, 20)), @float(1 + draw(^seed, 20)))
+                s.setPosition(fresh, @float(draw(^seed, 190)), @float(draw(^seed, 190)))
+                s.insert(list, fresh, if draw(^seed, 2) == 0 then -1 else draw(^seed, 80))
+            } else if what < 4 and child then s.remove(n)
+            else if what < 6 and child then s.setPosition(n, @float(draw(^seed, 260)) - 30.0, @float(draw(^seed, 190)))
+            else if what == 6 and child then s.insert(list, n, draw(^seed, 100) - 1)
+            else if what == 7 and child then s.setVisible(n, not s.visible[n])
+            else if what == 8 and draw(^seed, 20) == 0 then s.setVisible(list, not s.visible[list])
+            else if what == 9 and draw(^seed, 20) == 0 then s.setPosition(list, @float(draw(^seed, 20)), 0.0)
+        }
+        l.update(^s, root, 200.0, 200.0)
+        s.settle()
+        expectFresh(^s, ^l, root, 200.0, 200.0, "chunks {first_seed} turn {turn}")
+        const x is @float(draw(^seed, 200)) + 0.5
+        const y is @float(draw(^seed, 200)) + 0.5
+        const above is hitSlowly(^s, ^l, two, x, y)
+        const wanted is if above != NONE then above else hitSlowly(^s, ^l, one, x, y)
+        @assert(l.hitTest(^s, x, y) == wanted, "chunks {first_seed} turn {turn}: hit at {x}, {y}")
+    }
+    # Emptied one by one, a list keeps no chunks and their numbers are reused.
+    const used is s.chunkSlots()
+    while s.first[one] != NONE {
+        s.remove(s.first[one])
+    }
+    s.remove(two)
+    l.update(^s, root, 200.0, 200.0)
+    s.settle()
+    expectFresh(^s, ^l, root, 200.0, 200.0, "chunks {first_seed} emptied")
+    for i while i < used * 64 do i += 1 {
+        s.insert(one, s.create(.Rect, DESKTOP), -1)
+    }
+    @assert(used > 3 and s.chunkSlots() == used, "chunks {first_seed}: {used} chunks became {s.chunkSlots()}")
+}
+
+function expectBox(^scene :: Scene, root :: int, s :: int, wanted :: float[], what :: string) {
+    var l is Layout.new()
+    l.update(^scene, root, 200.0, 200.0)
+    const got is four(l.box, s)
+    @assert(same(got, wanted), "{what}: {got}")
+}
+
+function hitAt(^scene :: Scene, root :: int, x :: float, y :: float) returns int {
+    var l is Layout.new()
+    l.update(^scene, root, 200.0, 200.0)
+    return l.hitTest(^scene, x, y)
+}
+
+function step(^scene :: Scene, ^layout :: Layout, root :: int) returns float[] {
+    const damage is layout.update(^scene, root, 200.0, 200.0)
+    scene.settle()
+    expectFresh(^scene, ^layout, root, 200.0, 200.0, "step")
+    return damage
+}
+
+# A group's bounds hold what is drawn inside it, and nothing else.
+function groups() {
+    var s is Scene.new()
+    const root is s.create(.Container, DESKTOP)
+    const outer is s.create(.Container, DESKTOP)
+    const pane is s.create(.Rect, DESKTOP)
+    const inner is s.create(.Rect, DESKTOP)
+    const far is s.create(.Rect, DESKTOP)
+    s.insert(root, outer, -1)
+    s.insert(outer, pane, -1)
+    s.insert(pane, inner, -1)
+    s.insert(root, far, -1)
+    s.setOpacity(outer, 0.5)
+    s.setPosition(pane, 20.0, 20.0)
+    s.setSize(pane, 40.0, 40.0)
+    s.setClip(pane, true)
+    s.setPosition(inner, 30.0, 10.0)
+    s.setSize(inner, 90.0, 10.0)
+    s.setPosition(far, 150.0, 150.0)
+    s.setSize(far, 10.0, 10.0)
+
+    var l is Layout.new()
+    step(^s, ^l, root)
+    const clip is l.insideOf(^s, pane)
+    @assert(same(clip, [50.0, 30.0, 60.0, 40.0]), "clip bounds: {clip}")
+    const layer is l.reachOf(^s, outer)
+    @assert(same(layer, [20.0, 20.0, 60.0, 60.0]), "layer bounds: {layer}")
+
+    # everything inside is clipped away
+    s.setPosition(inner, 100.0, 100.0)
+    step(^s, ^l, root)
+    const none is l.insideOf(^s, pane)
+    @assert(same(none, [0.0, 0.0, 0.0, 0.0]), "empty clip bounds: {none}")
+
+    # a node that goes to another parent leaves the first one's bounds
+    s.insert(root, pane, -1)
+    step(^s, ^l, root)
+    const left is l.reachOf(^s, outer)
+    @assert(same(left, [0.0, 0.0, 0.0, 0.0]), "bounds after losing a child: {left}")
+
+    # its slot is used again somewhere else before the next frame
+    s.remove(far)
+    const again is s.create(.Rect, DESKTOP)
+    @assert(again == far, "the slot is used again")
+    s.setSize(again, 5.0, 5.0)
+    s.insert(outer, again, -1)
+    const damage is step(^s, ^l, root)
+    @assert(same(damage, [149.0, 149.0, 162.0, 162.0, 0.0, 0.0, 7.0, 7.0]), "old and new place: {damage}")
+}
+
+# A new color repaints just where the node is seen, whatever else happens to it.
+function colours() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const root is s.create(.Container, DESKTOP)
+    const holder is s.create(.Container, DESKTOP)
+    const a is s.create(.Rect, DESKTOP)
+    const far is s.create(.Rect, DESKTOP)
+    s.insert(root, holder, -1)
+    s.insert(holder, a, -1)
+    s.insert(root, far, -1)
+    s.setPosition(a, 10.0, 10.0)
+    s.setSize(a, 20.0, 20.0)
+    s.setPosition(far, 900.0, 10.0)
+    s.setSize(far, 20.0, 20.0)
+    layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+
+    expectColour(^s, ^layout, root, a, 1, [9.0, 9.0, 32.0, 32.0], "in place")
+    @assert(@length(s.recoloured) == 0 and not s.dirty, "settled")
+    expectColour(^s, ^layout, root, far, 1, [], "off the canvas")
+    s.setPosition(holder, 100.0, 0.0)
+    expectColour(^s, ^layout, root, a, 2, [9.0, 9.0, 32.0, 32.0, 109.0, 9.0, 132.0, 32.0], "its parent moved")
+    s.setVisible(holder, false)
+    expectColour(^s, ^layout, root, a, 3, [109.0, 9.0, 132.0, 32.0], "hidden just now")
+    expectColour(^s, ^layout, root, a, 4, [], "hidden before")
+    s.setVisible(holder, true)
+    expectColour(^s, ^layout, root, a, 5, [109.0, 9.0, 132.0, 32.0], "shown again")
+    s.setFill(a, 6)
+    s.remove(a)
+    const gone is layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+    @assert(same(gone, [109.0, 9.0, 132.0, 32.0]), "removed: {gone}")
+    expectFresh(^s, ^layout, root, 200.0, 200.0, "removed")
+}
+
+function expectColour(^s :: Scene, ^layout :: Layout, root :: int, n :: int, color :: int, wanted :: float[], what :: string) {
+    s.setFill(n, color)
+    const damage is layout.update(^s, root, 200.0, 200.0)
+    s.settle()
+    @assert(same(damage, wanted), "{what}: {damage}")
+    expectFresh(^s, ^layout, root, 200.0, 200.0, what)
+}
+
+public function run() {
+    groups()
+    colours()
+    var s is Scene.new()
+    const root is s.create(.Container, DESKTOP)
+    const tilt is s.create(.Transform, DESKTOP)
+    const a is s.create(.Rect, DESKTOP)
+    const b is s.create(.Rect, DESKTOP)
+    s.insert(root, tilt, -1)
+    s.insert(tilt, a, -1)
+    s.insert(root, b, -1)
+    s.setPosition(tilt, 10.0, 20.0)
+    s.setMatrix(tilt, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    s.setPosition(a, 5.0, 5.0)
+    s.setSize(a, 10.0, 10.0)
+    s.setPosition(b, 100.0, 100.0)
+    s.setSize(b, 20.0, 20.0)
+
+    # positions and transforms compose
+    expectBox(^s, root, a, [20.0, 30.0, 40.0, 50.0], "scaled child")
+
+    # a clipping node cuts its children, not itself
+    const frame_ is s.create(.Rect, DESKTOP)
+    const inner is s.create(.Rect, DESKTOP)
+    s.insert(root, frame_, -1)
+    s.insert(frame_, inner, -1)
+    s.setPosition(frame_, 60.0, 0.0)
+    s.setSize(frame_, 20.0, 20.0)
+    s.setClip(frame_, true)
+    s.setPosition(inner, 10.0, 10.0)
+    s.setSize(inner, 50.0, 50.0)
+    expectBox(^s, root, inner, [70.0, 10.0, 80.0, 20.0], "clipped child")
+    @assert(hitAt(^s, root, 75.0, 15.0) == inner, "hit inside the clip")
+    @assert(hitAt(^s, root, 85.0, 25.0) == NONE, "no hit outside the clip")
+
+    # damage: everything, then nothing, then old and new places
+    var layout is Layout.new()
+    @assert(@length(step(^s, ^layout, root)) > 0, "first frame")
+    @assert(@length(step(^s, ^layout, root)) == 0, "no change, no damage")
+    s.setPosition(b, 150.0, 100.0)
+    const moved is step(^s, ^layout, root)
+    @assert(same(moved, [99.0, 99.0, 122.0, 122.0, 149.0, 99.0, 172.0, 122.0]), "move: {moved}")
+    s.setFill(b, 255)
+    @assert(@length(step(^s, ^layout, root)) == 4, "recolor damages one place")
+    s.setPosition(tilt, 11.0, 20.0)
+    @assert(@length(step(^s, ^layout, root)) == 4, "moving a parent damages its child, merged")
+    s.setVisible(b, false)
+    @assert(@length(step(^s, ^layout, root)) == 4, "hiding damages the old place")
+    s.setFill(b, 254)
+    @assert(@length(step(^s, ^layout, root)) == 0, "changing a hidden node shows nothing")
+    s.remove(frame_)
+    const gone is step(^s, ^layout, root)
+    @assert(same(gone, [59.0, 0.0, 82.0, 22.0]), "removal: {gone}")
+
+    # z decides the top; equal z keeps document order
+    const c is s.create(.Rect, DESKTOP)
+    const d is s.create(.Rect, DESKTOP)
+    s.insert(root, c, -1)
+    s.insert(root, d, -1)
+    s.setSize(c, 10.0, 10.0)
+    s.setSize(d, 10.0, 10.0)
+    @assert(hitAt(^s, root, 5.0, 5.0) == d, "later is on top")
+    s.setZ(c, 1)
+    @assert(hitAt(^s, root, 5.0, 5.0) == c, "higher z is on top")
+    s.setHittable(c, false)
+    @assert(hitAt(^s, root, 5.0, 5.0) == d, "hittest false is passed through")
+
+    # rotated by 45 degrees: the corner of the bounds is not the node
+    s.remove(c)
+    s.remove(d)
+    s.setMatrix(tilt, 0.7071, 0.7071, -0.7071, 0.7071, 0.0, 0.0)
+    s.setPosition(tilt, 50.0, 50.0)
+    s.setPosition(a, 0.0, 0.0)
+    s.setSize(a, 20.0, 20.0)
+    @assert(hitAt(^s, root, 50.0, 64.0) == a, "inside the diamond")
+    @assert(hitAt(^s, root, 38.0, 51.0) == NONE, "corner of its bounds")
+
+    # a singular transform shows nothing and hits nothing
+    s.setMatrix(tilt, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    @assert(hitAt(^s, root, 50.0, 50.0) == NONE, "singular")
+}

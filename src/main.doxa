@@ -1,0 +1,426 @@
+# swen: command line and event loop.
+
+module apps from "./apps.doxa"
+module host from "./host.zig"
+module markup from "./markup.doxa"
+module paint from "./paint.doxa"
+module wire from "./wire.zig"
+import Scene, NONE from "./scene.doxa"
+import Layout from "./layout.doxa"
+import Input from "./input.doxa"
+import file, io, process, time from @std()
+
+const USAGE is "usage: swen <command> [options]
+
+commands:
+  check <file.swen>                  validate a markup file
+  dump  <file.swen>                  print the scene tree with its bounds
+  shot  <file.swen> <out.png>        draw one frame to an image
+  run   [file.swen] [--stats] [--hz N]  open a window (default: root.swen)
+
+options:
+  --size WxH    the screen size markup sees (default: 1280x720; run: the display)
+  --scale N     shot: pixels to a unit, such as 2 or 1.25 (run: the screen's)
+  --stats       print a line for every frame drawn
+  --hz N        draw at most N frames a second (default: as many as the screen
+                shows); 0 draws every change by itself
+  --launcher P  the program that control+alt+space starts
+
+in the window, unless an app has the keyboard: r reloads the file, escape quits
+always, and never seen by apps, control+alt and
+  q quits                 tab gives the next app the keyboard
+  r reloads the file      escape takes the keyboard from the app
+"
+
+# How long a frame waits for the display to give back a page, in nanoseconds.
+const LONGEST_WAIT is 500000000
+
+struct Options {
+    public command :: string,
+    public files :: string[],
+    public width :: int,
+    public height :: int,
+    public stats :: tetra,
+    public hz :: int,
+    public scale :: float,
+    public launcher :: string,
+}
+
+function fail(message :: string) {
+    io.eprintln("swen: {message}")
+    @exit(1)
+}
+
+function digits(text :: string) returns int {
+    if @length(text) == 0 or @length(text) > 5 then return 0
+    each c in text {
+        if c < "0" or c > "9" then return 0
+    }
+    return @int(text)
+}
+
+function readOptions() returns Options {
+    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false, hz is -1, scale is 1.0, launcher is "" }
+    const args is process.args()
+    var i is 1
+    while i < @length(args) {
+        const arg is args[i]
+        if arg == "--stats" then {
+            o.stats is true
+        } else if arg == "--hz" then {
+            i += 1
+            const rate is if i < @length(args) then args[i] else ""
+            o.hz is digits(rate)
+            if o.hz == 0 and rate != "0" then fail("--hz needs a number such as 60")
+        } else if arg == "--scale" then {
+            i += 1
+            o.scale is host.numberOf(if i < @length(args) then args[i] else "")
+            if not host.setScale(o.scale) then fail("--scale needs a number from 0.5 to 8")
+        } else if arg == "--launcher" then {
+            i += 1
+            o.launcher is if i < @length(args) then args[i] else ""
+            if @find(o.launcher, "/") < 0 or not file.isFile(o.launcher) then fail("--launcher needs the path of a program")
+        } else if arg == "--size" then {
+            i += 1
+            const size is if i < @length(args) then args[i] else ""
+            const x is @find(size, "x")
+            if x > 0 then {
+                o.width is digits(@slice(size, 0, x))
+                o.height is digits(@slice(size, x + 1, @length(size) - x - 1))
+            }
+            if o.width == 0 or o.height == 0 then fail("--size needs a size such as 1280x720")
+        } else if @slice(arg, 0, 1) == "-" and arg != "--help" then {
+            fail("unknown option '{arg}'")
+        } else if o.command == "" then {
+            o.command is arg
+        } else {
+            @push(o.files, arg)
+        }
+        i += 1
+    }
+    return o
+}
+
+function read(path :: string) returns string {
+    const source is file.read(path)
+    source as string then {
+        return source
+    } else {
+        fail("cannot read {path}: {source}")
+    }
+    return ""
+}
+
+# What is wrong with a file, or "". The scene it builds to find out dies here.
+function problem(path :: string, width :: int, height :: int) returns string {
+    if not file.isFile(path) then return "cannot read {path}"
+    var scene is Scene.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    if doc.error == "" then return ""
+    return "{path}:{doc.error}"
+}
+
+function openCanvas(width :: float, height :: float) {
+    if not host.canvasOpen(@int(width), @int(height)) then fail("cannot make a {width} by {height} canvas")
+}
+
+function dump(path :: string, width :: int, height :: int) {
+    var scene is Scene.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    paint.measure(^scene)
+    var layout is Layout.new()
+    layout.update(^scene, doc.root, scene.w[doc.desktop], scene.h[doc.desktop])
+    dumpNode(^scene, ^layout, doc.root, 0, true)
+}
+
+function dumpNode(^scene :: Scene, ^layout :: Layout, s :: int, depth :: int, around :: tetra) {
+    var line is ""
+    for i while i < depth do i += 1 {
+        @push(line, "  ")
+    }
+    const kind is @string(scene.kind[s])
+    @push(line, @slice(kind, 1, @length(kind) - 1))
+    if scene.isNamed(s) then @push(line, " #{scene.label(s)}")
+    if scene.body(s) != "" then @push(line, " \"{scene.body(s)}\"")
+    @push(line, " owner {scene.owner[s]}")
+    const shown is around and scene.visible[s] and scene.opacity[s] > 0.0
+    const b is s * 4
+    if layout.box[b + 2] > layout.box[b] then @push(line, "  ({layout.box[b]}, {layout.box[b + 1]}) to ({layout.box[b + 2]}, {layout.box[b + 3]})")
+    if not shown then @push(line, "  hidden")
+    @print("{line}\n")
+    var c is scene.first[s]
+    while c != NONE {
+        dumpNode(^scene, ^layout, c, depth + 1, shown)
+        c is scene.next[c]
+    }
+}
+
+function shot(path :: string, out :: string, width :: int, height :: int) {
+    var scene is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^scene, read(path), width, height)
+    const w is scene.w[doc.desktop]
+    const h is scene.h[doc.desktop]
+    openCanvas(w, h)
+    paint.refresh(^scene, ^layout, doc.root, w, h)
+    if not host.savePng(out) then fail("cannot write {out}")
+}
+
+# Why a document's block was left.
+enum Leave { Quit, Load, Move }
+
+# What one document's block hands to the next.
+struct Session {
+    public path :: string,
+    public stats :: tetra,
+    # Nanoseconds from one frame to the next at least, and when the last began.
+    public period :: int,
+    public drawn :: int,
+    # The size markup sees.
+    public width :: int,
+    public height :: int,
+    public opened :: tetra,
+    public frames :: int,
+    public leave :: Leave,
+    # After a move: the root in the kept scene, and the desktop's size.
+    public root :: int,
+    public w :: float,
+    public h :: float,
+}
+
+function runWindow(path :: string, o :: Options) {
+    wire.holdSignals()
+    if not host.displayOpen() then fail("cannot open a display: {host.displayError()}")
+    const width is if o.width > 0 then o.width else host.displayWidth()
+    const height is if o.height > 0 then o.height else host.displayHeight()
+    const first is problem(path, width, height)
+    if first != "" then fail(first)
+
+    var session is $Session {
+        path is path, stats is o.stats, period is 0, drawn is 0, width is width, height is height,
+        opened is false, frames is 0, leave is Leave.Load, root is NONE, w is 0.0, h is 0.0,
+    }
+    const hz is if o.hz >= 0 then o.hz else host.displayRate()
+    if hz > 0 then session.period is 1000000000 // hz
+    # Without it the desktop still works, only alone.
+    if wire.serve() then io.eprintln("swen: apps connect at {wire.servedAt()}")
+    else io.eprintln("swen: no place for a socket; apps cannot connect")
+
+    # Only holds nodes on their way from one document's block to the next.
+    var kept is Scene.new()
+    var input is Input.new(o.launcher)
+    while session.leave != .Quit {
+        runDocument(^session, ^kept, ^input)
+    }
+    wire.stop()
+    host.close()
+}
+
+# Runs one document until it is reloaded or closed, or its scene is worth
+# moving. The scene lives in this function's arena, so returning frees all of
+# it. This is a function, not a loop body, because a loop keeps its arena's
+# memory for the next turn.
+function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
+    var scene is Scene.new()
+    var layout is Layout.new()
+    if session.leave == .Move then {
+        session.root is kept.moveTo(^scene, session.root)
+        paint.adopt(^scene, ^layout, session.root, session.w, session.h)
+    } else {
+        const waiting is session.root
+        loadDocument(^session, ^scene)
+        if waiting != NONE then apps.bringBack(^kept, waiting, ^scene, session.root)
+    }
+    const root is session.root
+    const connection is host.displayConnection()
+
+    # When the oldest change not yet drawn came, or 0 without one.
+    var waiting_since is 0
+    var busy is false
+    # When the pointer's way was last passed on.
+    var followed is 0
+
+    # One turn of this loop is one event. Whatever handling it allocates is
+    # gone before the next, and with nothing to do it sleeps.
+    do {
+        const event is host.takeEvent()
+        # The canvas is the window's own memory, and a window that changes gets new.
+        # Another screen may also have another scale.
+        if not host.canvasKept() then {
+            if host.followScale() then scene.remeasure()
+            openCanvas(session.w, session.h)
+            scene.move(root)
+        }
+        input.review(^scene, root)
+        if scene.dirty then input.frameApp(^scene, root)
+        # Milliseconds until a frame may be drawn, if one is needed.
+        var left is 0
+        if scene.dirty then {
+            const now is time.monotonic()
+            if waiting_since == 0 then waiting_since is now
+            # What has arrived already goes into the same frame, but an app that
+            # never pauses cannot hold it up for more than one period.
+            const due is if session.period == 0 then now else if busy then larger(session.drawn, waiting_since) + session.period else session.drawn + session.period
+            # These need the canvas and the layout as the scene is.
+            const exact is event == 2 or event == 3 or event == 4 or event == 6
+            if now < due and not exact then left is (due - now + 999999) // 1000000
+        } else waiting_since is 0
+        # A display that is behind has every page, but one that never shows the window
+        # may keep them.
+        if scene.dirty and left == 0 and event == 0 and not host.canvasFree() then {
+            const rest is session.drawn + LONGEST_WAIT - time.monotonic()
+            if rest > 0 then left is (rest + 999999) // 1000000
+        }
+        if scene.dirty and left == 0 then {
+            draw(^session, ^scene, ^layout, root)
+            input.watch(^scene, ^layout, root)
+            waiting_since is 0
+        }
+
+        if not scene.dirty then {
+            # Also for a batch that changed nothing one can see.
+            apps.reportShown()
+
+            # At most once a frame, however often the mouse reports.
+            if event == 0 and host.pointerNews() then {
+                const now is time.monotonic()
+                if now >= followed + session.period then {
+                    followed is now
+                    input.follow(^scene, ^layout, root)
+                } else left is (followed + session.period - now + 999999) // 1000000
+            }
+
+            # Only here, where the canvas shows the scene as it is, can the next
+            # block take the canvas over without drawing.
+            if event == 0 and scene.sparse() then {
+                session.root is scene.moveTo(^kept, root)
+                session.leave is Leave.Move
+                return
+            }
+        }
+
+        if event == 0 then {
+            # Where the display has no connection to wait on, look often instead.
+            var patience is if connection >= 0 and not host.repeats() then -1 else 8
+            if patience < 0 and input.waits() then patience is 1000
+            if left > 0 and (patience < 0 or left < patience) then patience is left
+            const were_busy is busy
+            busy is apps.attend(^scene, root)
+            # Once they pause, the frame may be due sooner than it was.
+            const waits is host.waitBegin()
+            wire.sleep(connection, if busy or were_busy or not waits then 0 else patience)
+            host.waitEnd()
+        } else if event == 1 then {
+            session.leave is Leave.Quit
+            return
+        } else if event == 2 then {
+            input.press(^scene, ^layout, root)
+        } else if event == 6 then {
+            input.release(^scene, ^layout, root)
+        } else if event == 4 then {
+            host.presentAll()
+        } else if event == 3 then {
+            resize(^session, ^scene, host.eventX(), host.eventY())
+        } else if event == 8 then {
+            input.text(^scene, root)
+        } else {
+            const command is input.key(^scene, root)
+            if command == .Quit then {
+                session.leave is Leave.Quit
+                return
+            }
+            # A file that no longer loads leaves the running scene alone.
+            const wrong is if command == .Reload then problem(session.path, session.width, session.height) else ""
+            if command == .Reload and wrong == "" then {
+                session.root is apps.setAside(^scene, root, ^kept)
+                session.leave is Leave.Load
+                return
+            }
+            if wrong != "" then io.eprintln("swen: {wrong}")
+        }
+    }
+}
+
+function larger(a :: int, b :: int) returns int {
+    return if a > b then a else b
+}
+
+# Draws a frame and puts what changed on the screen.
+function draw(^session :: Session, ^scene :: Scene, ^layout :: Layout, root :: int) {
+    const began is time.monotonic()
+    const damage is paint.refresh(^scene, ^layout, root, session.w, session.h)
+    for d while d < @length(damage) do d += 4 {
+        host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+    }
+    if @length(damage) > 0 then host.present()
+    session.drawn is began
+    session.frames += 1
+    if session.stats then {
+        const us is (time.monotonic() - began) // 1000
+        @print("frame {session.frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
+    }
+}
+
+function loadDocument(^session :: Session, ^scene :: Scene) {
+    const doc is markup.load(^scene, read(session.path), session.width, session.height)
+    if doc.error != "" then fail("{session.path}:{doc.error}")
+    session.root is doc.root
+    session.w is scene.w[doc.desktop]
+    session.h is scene.h[doc.desktop]
+    session.frames is 0
+    if not session.opened then {
+        if not host.windowOpen(@int(session.w), @int(session.h)) then fail("cannot open a window: {host.displayError()}")
+        session.opened is true
+        host.followScale()
+    }
+    openCanvas(session.w, session.h)
+}
+
+# Fits the running scene to a window of a new size. Only the numbers written as
+# the size of the screen change; everything done to the scene since stays.
+function resize(^session :: Session, ^scene :: Scene, width :: int, height :: int) {
+    if width < 1 or height < 1 then return
+    session.width is width
+    session.height is height
+    scene.resize(width, height)
+    # The desktop is always the root's first child, below the apps.
+    const desktop is scene.first[session.root]
+    if scene.w[desktop] == session.w and scene.h[desktop] == session.h then {
+        host.presentAll()
+        return
+    }
+    session.w is scene.w[desktop]
+    session.h is scene.h[desktop]
+    openCanvas(session.w, session.h)
+}
+
+function main() {
+    const o is readOptions()
+    const files is @length(o.files)
+    const width is if o.width > 0 then o.width else 1280
+    const height is if o.height > 0 then o.height else 720
+
+    if o.command == "run" and files <= 1 then {
+        runWindow(if files == 1 then o.files[0] else "root.swen", o)
+        return
+    }
+    const wanted is if o.command == "shot" then 2 else 1
+    const known is o.command == "check" or o.command == "dump" or o.command == "shot"
+    if not known or files != wanted then {
+        if o.command == "--help" then {
+            @print(USAGE)
+            return
+        }
+        io.eprint(USAGE)
+        @exit(2)
+    }
+
+    const path is o.files[0]
+    const wrong is problem(path, width, height)
+    if wrong != "" then fail(wrong)
+    if o.command == "check" then @print("{path}: ok\n")
+    if o.command == "dump" then dump(path, width, height)
+    if o.command == "shot" then shot(path, o.files[1], width, height)
+}
+
+main()

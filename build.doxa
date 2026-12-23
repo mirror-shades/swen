@@ -1,0 +1,58 @@
+# doxa run build.doxa            builds bin/swen
+# doxa run build.doxa -- test    builds and runs the tests
+# doxa run build.doxa -- bench   builds and runs the benchmark
+# doxa run build.doxa -- apps    tests connected apps; build swen and demo first
+# doxa run build.doxa -- demo    builds bin/swen-demo, an app to run beside swen
+# doxa run build.doxa -- launcher  builds bin/swen-launcher, which starts programs
+# doxa run build.doxa -- race    compares with Qt in detail; build swen first
+# doxa run build.doxa -- compare builds and runs the comparison with GTK and Qt
+
+import build, process, host from @std()
+
+# Where the system keeps Cairo, asked of pkg-config.
+function cairoDir(variable :: string) returns string {
+    const run is process.execCaptureArgs("pkg-config", ["--variable=" + variable, "cairo"]) as process.Run else {
+        @panic("pkg-config is needed to find Cairo")
+    }
+    if not run.term.succeeded() then @panic("Cairo's development files are not installed")
+    return @slice(run.stdout, 0, @length(run.stdout) - 1)
+}
+
+# The system's libraries need a newer glibc than Doxa links by default.
+var c is build.Context.new(build.Target.cross(host.arch(), "linux", "gnu.2.38"))
+c.debug is false
+c.optimization is build.Optimization.Speed
+
+const args is process.args()
+const what is if @length(args) > 1 then args[1] else "swen"
+if what != "swen" and what != "test" and what != "bench" and what != "compare" and what != "demo" and what != "launcher" and what != "apps" and what != "race" then @panic("nothing to build called '{what}'")
+if what == "apps" then {
+    const tested is process.execArgs("tests/apps.py", []) as process.Term else {
+        @panic("cannot run tests/apps.py")
+    }
+    @exit(if tested.succeeded() then 0 else 1)
+}
+const name is if what == "swen" then "swen" else "swen-{what}"
+const source is if what == "swen" then "src/main.doxa" else "src/{what}.doxa"
+var exe is build.Executable.new(name, source, "bin/{name}")
+# A scene is some 50 arrays that grow together and live as long as Swen: from this
+# size on, they leave no old buffers behind (memory.md).
+exe.large_array_kib is 128
+exe.include(cairoDir("includedir"))
+exe.libdir(cairoDir("libdir"))
+if what != "demo" and what != "launcher" then exe.link(["cairo", "SDL2", "X11", "wayland-client"])
+c.addArtifact(exe)
+
+const built is build.run(c) as process.Term else {
+    @panic("cannot run the compiler")
+}
+if not built.succeeded() then @exit(1)
+if what != "swen" and what != "demo" and what != "launcher" then {
+    var program is "bin/{name}"
+    if what == "compare" then program is "compare/run.py"
+    if what == "race" then program is "compare/race.py"
+    const ran is process.execArgs(program, []) as process.Term else {
+        @panic("cannot run {program}")
+    }
+    if not ran.succeeded() then @exit(1)
+}

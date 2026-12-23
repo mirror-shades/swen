@@ -1,0 +1,145 @@
+# After an app with 100,000 nodes closes, moving what is left must give the
+# memory back, keep the picture, and make frames cheap again.
+
+module host from "../host.zig"
+module markup from "../markup.doxa"
+module paint from "../paint.doxa"
+import Scene, NONE from "../scene.doxa"
+import Layout from "../layout.doxa"
+import process from @std()
+
+const W is 160
+const H is 120
+const ROWS is 100000
+
+function residentKb() returns int {
+    const run_ is process.execCapture("awk '/VmRSS/ \{print $2\}' /proc/$PPID/status") as process.Run else {
+        @panic("cannot read memory use")
+    }
+    return @int(run_.stdout)
+}
+
+function pixels() returns int[] {
+    var out :: int[] is []
+    for i while i < W * H do i += 1 {
+        @push(out, host.pixel(i % W, i // W))
+    }
+    return out
+}
+
+# Cairo may round a partial repaint differently: 2 levels per channel.
+function expect(wanted :: int[], what :: string) {
+    each v at p in pixels() {
+        var x is v
+        var y is wanted[p]
+        for k while k < 4 do k += 1 {
+            const d is x % 256 - y % 256
+            if d > 2 or d < -2 then @panic("{what}: pixel {p % W},{p // W} is {v}, not {wanted[p]}")
+            x is x // 256
+            y is y // 256
+        }
+    }
+}
+
+# One document's block, as main.doxa runs it. Returns the root's slot in `kept`.
+function turn(^kept :: Scene, start :: int, wanted :: int[]) returns int {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const root is kept.moveTo(^s, start)
+    paint.adopt(^s, ^layout, root, @float(W), @float(H))
+    @assert(not s.sparse(), "a scene just moved is not sparse")
+
+    # the canvas is taken over as it is, and later changes still repaint it
+    const none is paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    @assert(@length(none) == 0, "a move repaints nothing: {none}")
+    expect(wanted, "taking over")
+    const top is s.find(1, "top")
+    const color is s.color[top]
+    s.setFill(top, 255)
+    const damage is paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    @assert(@length(damage) == 4 and damage[2] - damage[0] < 50.0, "one node repainted: {damage}")
+    s.setPosition(top, 60.0, 50.0)
+    paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    s.setPosition(top, 10.0, 10.0)
+    s.setFill(top, color)
+    paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    expect(wanted, "changing a node and back")
+
+    const app is s.create(.Container, 9)
+    s.insert(root, app, -1)
+    for i while i < ROWS do i += 1 {
+        const n is s.create(.Text, 9)
+        s.insert(app, n, -1)
+        s.setBody(n, "row {i} of a long log")
+        s.setId(n, "row-{i}")
+    }
+    @assert(not s.sparse(), "a full scene is not sparse")
+    paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    s.remove(app)
+    paint.refresh(^s, ^layout, root, @float(W), @float(H))
+    expect(wanted, "closing the app")
+    @assert(s.sparse(), "an emptied scene is sparse")
+    return s.moveTo(^kept, root)
+}
+
+# Text alone can make a scene sparse, with hardly any nodes.
+function bigText() {
+    var s is Scene.new()
+    const n is s.create(.Text, 0)
+    {
+        var body is ""
+        for i while i < 131072 do i += 1 {
+            @push(body, "sixteen bytes.. ")
+        }
+        s.setBody(n, body)
+    }
+    @assert(not s.sparse(), "text in use")
+    s.setBody(n, "short")
+    @assert(s.sparse(), "text cleared")
+    var other is Scene.new()
+    const m is s.moveTo(^other, n)
+    @assert(other.body(m) == "short" and other.textCapacity() < 1024, "text moved small")
+    @assert(s.count() == 0, "nothing left behind")
+}
+
+public function run() {
+    bigText()
+    var kept is Scene.new()
+    const doc is markup.load(^kept, "root \{
+        system \{ app \{ id one size (120, 90) position (20, 15) radius 9 background (250, 240, 230, 255) nodes [
+            rect \{ id top z 2 size (40, 30) position (10, 10) background (200, 40, 40, 255) \}
+            rect \{ size (40, 30) position (20, 20) opacity 0.5 background (40, 40, 200, 255) \}
+            rect \{ visible false size (90, 90) background (0, 0, 0, 255) \}
+            transform \{ position (60, 40) matrix (0.8, 0.6, -0.6, 0.8, 0, 0) nodes [
+                text \{ id words hittest false text_size 20 color (0, 90, 0, 255) body \"moved\" \}
+            ] \}
+        ] \} \}
+        desktop \{ size (160, 120) background (30, 60, 90, 255) \}
+    \}", W, H)
+    @assert(doc.error == "", doc.error)
+    var layout is Layout.new()
+    @assert(host.canvasOpen(W, H), "canvas")
+    paint.refresh(^kept, ^layout, doc.root, @float(W), @float(H))
+    const wanted is pixels()
+    const nodes is kept.count()
+
+    var root is doc.root
+    const before is residentKb()
+    for i while i < 3 do i += 1 {
+        root is turn(^kept, root, wanted)
+        @assert(kept.count() == nodes, "no node lost or left")
+    }
+    const after is residentKb()
+    {
+        # drawn from nothing, what is left still looks the same
+        var blank is Layout.new()
+        @assert(host.canvasOpen(W, H), "canvas")
+        paint.refresh(^kept, ^blank, root, @float(W), @float(H))
+        expect(wanted, "a full repaint")
+    }
+    const words is kept.find(1, "words")
+    @assert(words != NONE and kept.body(words) == "moved" and not kept.hittable[words], "ids, text and flags move")
+    @print("  3 spikes of {ROWS} nodes: resident {before} -> {after} KB, {kept.slots()} slots\n")
+    @assert(kept.slots() < 100, "slots stay few")
+    @assert(after - before < 16384, "memory grew by {after - before} KB")
+}

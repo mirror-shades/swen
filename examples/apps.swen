@@ -1,0 +1,56 @@
+// Two apps over a desktop: clipping, z order, group opacity and a transform.
+root {
+    system {
+        app {
+            id notes
+            size (320, 200)
+            position (40, 60)
+            background (250, 248, 240, 255)
+            radius 12
+            nodes [
+                rect {
+                    id titlebar
+                    size (320, 36)
+                    background (90, 110, 200, 255)
+                    nodes [
+                        text { id title position (12, 8) text_size 16 color (255, 255, 255, 255) body "Notes" }
+                    ]
+                }
+                text { id line position (16, 60) text_size 20 body "Clipped by its app: a very long line of text" }
+                rect { size (120, 80) position (240, 150) radius 20 background (220, 120, 60, 255) }
+            ]
+        }
+        app {
+            id clock
+            size (220, 220)
+            position (300, 160)
+            background (30, 34, 46, 230)
+            radius 24
+            nodes [
+                container {
+                    id hands
+                    opacity 0.5
+                    nodes [
+                        rect { size (80, 80) position (30, 30) background (255, 80, 80, 255) }
+                        rect { size (80, 80) position (70, 70) background (80, 160, 255, 255) }
+                    ]
+                }
+                transform {
+                    id tilt
+                    position (120, 150)
+                    matrix (0.966, -0.259, 0.259, 0.966, 0, 0)
+                    nodes [
+                        text { id time text_size 28 color (255, 255, 255, 255) body "12:45" }
+                    ]
+                }
+            ]
+        }
+    }
+    desktop {
+        size ($screen_width, $screen_height)
+        background (44, 58, 72, 255)
+        nodes [
+            text { position (40, 16) text_size 24 color (255, 255, 255, 255) body "swen" }
+        ]
+    }
+}

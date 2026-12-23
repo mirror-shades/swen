@@ -1,0 +1,930 @@
+# Where everything is, kept from one frame to the next.
+#
+# A Layout holds each node's place in the world by slot, as the scene holds its
+# properties: a change is a write in place. An update works only on the nodes
+# the scene lists as changed, so its cost follows the change and not the scene.
+#
+# What is kept must equal what laying out from nothing would give. The tests
+# compare the two after random changes.
+
+module host from "./host.zig"
+import Scene, Kind, NONE from "./scene.doxa"
+
+public struct Layout {
+    # Where the node's own zero is in the world, and which row of `linear` turns
+    # and scales it: that of the nearest matrix, its own or one above, or NONE.
+    # Only right for a node that is shown.
+    tx :: float[],
+    ty :: float[],
+    frame_ :: int[],
+    # Four per row of Scene.matrix: a, b, c, d, with everything above included.
+    linear :: float[],
+
+    # Bounds in the world, cut to the canvas and to every clip around them, as
+    # x0, y0, x1, y1. All zero when there is nothing to see.
+    #   box: what the node draws itself; four per slot
+    #   inside: everything drawn below it; four per row of Scene.family
+    # Rows are used again, so `inside` counts only for the slot in `home`.
+    # A node's reach is both together.
+    public box :: float[],
+    inside :: float[],
+    home :: int[],
+
+    # The reach of a whole chunk of children (see Scene.chunk), and
+    # whether it must be worked out again before use.
+    public span :: float[],
+    public stale :: tetra[],
+
+    root :: int,
+    width :: float,
+    height :: float,
+
+    # Nodes whose `inside` must be worked out again, chained by depth in the
+    # tree so that children come before their parents.
+    levels :: int[],
+    level_next :: int[],
+    waiting :: tetra[],
+
+    # Large boxes, some of which may hide what is below them, and whether a slot
+    # is among them. Those that no longer are large leave at the next update.
+    large :: int[],
+    is_large :: tetra[],
+    # The large boxes that hid everything below when the last update ended, and
+    # the area each hides, as x0, y0, x1, y1.
+    lids :: int[],
+    covered :: float[],
+    # The node whose damage counts only where it can be seen, or NONE.
+    subject :: int,
+    # How often damaged areas had to be joined in this update.
+    joins :: int,
+
+    # What `spread` found.
+    sx0 :: float,
+    sy0 :: float,
+    sx1 :: float,
+    sy1 :: float,
+    # What `measure` found.
+    rx0 :: float,
+    ry0 :: float,
+    rx1 :: float,
+    ry1 :: float,
+
+    public function new() returns Layout {
+        return $Layout {
+            tx is [], ty is [], frame_ is [], linear is [], box is [], inside is [], home is [],
+            span is [], stale is [],
+            root is NONE, width is 0.0, height is 0.0,
+            levels is [], level_next is [], waiting is [],
+            large is [], is_large is [], lids is [], covered is [], subject is NONE, joins is 0,
+            sx0 is 0.0, sy0 is 0.0, sx1 is 0.0, sy1 is 0.0,
+            rx0 is 0.0, ry0 is 0.0, rx1 is 0.0, ry1 is 0.0,
+        }
+    }
+
+    # Follows the scene's changes. Returns what must be repainted as x0, y0,
+    # x1, y1 per rectangle, in whole pixels.
+    public method update(^scene :: Scene, root :: int, width :: float, height :: float) returns float[] {
+        this.grow(scene.slots(), scene.chunkSlots(), scene.families(), scene.turns())
+        var damage :: float[] is []
+        this.joins is 0
+        if root != this.root or width != this.width or height != this.height then {
+            this.start(^scene, root, width, height)
+            this.spoilArea(^scene, ^damage, 0.0, 0.0, width, height)
+            this.findCovers(^scene)
+            return damage
+        }
+        # A new color is painted where the node was last seen. This comes before
+        # the boxes change; a node that also moved is damaged at both places below.
+        for i while i < @length(scene.recoloured) do i += 1 {
+            const b is scene.recoloured[i] * 4
+            if this.box[b + 2] > this.box[b] then {
+                this.subject is scene.recoloured[i]
+                this.spoilArea(^scene, ^damage, this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+            }
+        }
+        this.subject is NONE
+        for i while i < @length(scene.changed) do i += 1 {
+            this.follow(^scene, scene.changed[i], ^damage)
+        }
+        for i while i < @length(scene.bereft) do i += 1 {
+            const p is scene.bereft[i]
+            if scene.kind[p] != .Free then this.wait(p, depthOf(^scene, p))
+        }
+        for i while i < @length(scene.altered) do i += 1 {
+            const c is scene.altered[i]
+            const p is scene.chunk_owner[c]
+            this.stale[c] is true
+            if p != NONE then this.wait(p, depthOf(^scene, p))
+        }
+        this.gather(^scene)
+        this.findCovers(^scene)
+        return damage
+    }
+
+    method grow(slots :: int, chunks :: int, families :: int, turns :: int) {
+        while @length(this.linear) < turns * 4 {
+            @push(this.linear, 0.0)
+        }
+        while @length(this.home) < families {
+            for k while k < 4 do k += 1 {
+                @push(this.inside, 0.0)
+            }
+            @push(this.home, NONE)
+        }
+        while @length(this.stale) < chunks {
+            for k while k < 4 do k += 1 {
+                @push(this.span, 0.0)
+            }
+            @push(this.stale, true)
+        }
+        while @length(this.waiting) < slots {
+            @push(this.tx, 0.0)
+            @push(this.ty, 0.0)
+            @push(this.frame_, NONE)
+            for k while k < 4 do k += 1 {
+                @push(this.box, 0.0)
+            }
+            @push(this.level_next, NONE)
+            @push(this.waiting, false)
+            @push(this.is_large, false)
+        }
+    }
+
+    # Lays out everything, for a new root or canvas.
+    method start(^scene :: Scene, root :: int, width :: float, height :: float) {
+        this.root is root
+        this.width is width
+        this.height is height
+        for i while i < @length(this.box) do i += 1 {
+            this.box[i] is 0.0
+        }
+        for i while i < @length(this.home) do i += 1 {
+            this.home[i] is NONE
+        }
+        var unused :: float[] is []
+        this.visit(^scene, root, NONE, 0.0, 0.0, width, height, ^unused)
+    }
+
+    # Brings one changed node up to date.
+    method follow(^scene :: Scene, s :: int, ^damage :: float[]) {
+        if scene.kind[s] == .Free then {
+            this.vanish(^scene, s, ^damage)
+            return
+        }
+        var shown is isShown(^scene, s)
+        var depth is 0
+        var top is s
+        while scene.parent[top] != NONE {
+            top is scene.parent[top]
+            # It is laid out with everything else under that ancestor.
+            if scene.moved[top] then return
+            if not isShown(^scene, top) then shown is false
+            depth += 1
+        }
+        if top != this.root then shown is false
+
+        this.measure(^scene, s)
+        const x0 is this.rx0
+        const y0 is this.ry0
+        const x1 is this.rx1
+        const y1 is this.ry1
+        if not scene.moved[s] then {
+            # Only its own look or size changed. Hidden, it has no box to update.
+            if not shown then return
+            this.surround(^scene, s)
+            # Its place among the others is as it was, so what covers it did before.
+            this.subject is s
+            this.settleBox(^scene, s, ^damage)
+            this.subject is NONE
+        } else if shown then {
+            this.surround(^scene, s)
+            this.visit(^scene, s, scene.parent[s], this.sx0, this.sy0, this.sx1, this.sy1, ^damage)
+        } else {
+            this.hide(^scene, s, ^damage)
+        }
+        this.tell(^scene, s, x0, y0, x1, y1, depth)
+    }
+
+    # Lays out a node and everything under it, cut to the rectangle given.
+    method visit(^scene :: Scene, s :: int, parent :: int, lx0 :: float, ly0 :: float, lx1 :: float, ly1 :: float, ^damage :: float[]) {
+        if not isShown(^scene, s) then {
+            this.hide(^scene, s, ^damage)
+            return
+        }
+        this.place(^scene, s, parent)
+        this.sx0 is lx0
+        this.sy0 is ly0
+        this.sx1 is lx1
+        this.sy1 is ly1
+        this.settleBox(^scene, s, ^damage)
+
+        if scene.first[s] != NONE then {
+            var c0 is lx0
+            var c1 is ly0
+            var c2 is lx1
+            var c3 is ly1
+            if scene.clip[s] then {
+                c0 is this.sx0
+                c1 is this.sy0
+                c2 is this.sx1
+                c3 is this.sy1
+            }
+            var c is scene.first[s]
+            while c != NONE {
+                this.visit(^scene, c, s, c0, c1, c2, c3, ^damage)
+                c is scene.next[c]
+            }
+            this.spoil(^scene, s)
+        }
+        this.collect(^scene, s)
+    }
+
+    # world = parent's world * translate(position) * matrix
+    method place(^scene :: Scene, s :: int, parent :: int) {
+        const above is if parent == NONE then NONE else this.frame_[parent]
+        const own is scene.turn[s]
+        const x is scene.x[s] + (if own == NONE then 0.0 else scene.matrix[own * 6 + 4])
+        const y is scene.y[s] + (if own == NONE then 0.0 else scene.matrix[own * 6 + 5])
+        const px is if parent == NONE then 0.0 else this.tx[parent]
+        const py is if parent == NONE then 0.0 else this.ty[parent]
+        const l is above * 4
+        if above == NONE then {
+            this.tx[s] is x + px
+            this.ty[s] is y + py
+        } else {
+            this.tx[s] is this.linear[l] * x + this.linear[l + 2] * y + px
+            this.ty[s] is this.linear[l + 1] * x + this.linear[l + 3] * y + py
+        }
+        this.frame_[s] is if own == NONE then above else own
+        if own == NONE then return
+
+        const a is scene.matrix[own * 6]
+        const b is scene.matrix[own * 6 + 1]
+        const c is scene.matrix[own * 6 + 2]
+        const d is scene.matrix[own * 6 + 3]
+        const pa is if above == NONE then 1.0 else this.linear[l]
+        const pb is if above == NONE then 0.0 else this.linear[l + 1]
+        const pc is if above == NONE then 0.0 else this.linear[l + 2]
+        const pd is if above == NONE then 1.0 else this.linear[l + 3]
+        const o is own * 4
+        this.linear[o] is pa * a + pc * b
+        this.linear[o + 1] is pb * a + pd * b
+        this.linear[o + 2] is pa * c + pc * d
+        this.linear[o + 3] is pb * c + pd * d
+    }
+
+    # A node's transform in the world, as Scene.matrix has its own.
+    public method world(s :: int) returns float[] {
+        if this.frame_[s] == NONE then return [1.0, 0.0, 0.0, 1.0, this.tx[s], this.ty[s]]
+        const l is this.frame_[s] * 4
+        return [this.linear[l], this.linear[l + 1], this.linear[l + 2], this.linear[l + 3], this.tx[s], this.ty[s]]
+    }
+
+    # Has the renderer draw in the node's own coordinates. False if they are
+    # squeezed flat and nothing would show.
+    public method enter(s :: int) returns tetra {
+        if this.frame_[s] == NONE then return host.setMatrix(1.0, 0.0, 0.0, 1.0, this.tx[s], this.ty[s])
+        const l is this.frame_[s] * 4
+        return host.setMatrix(this.linear[l], this.linear[l + 1], this.linear[l + 2], this.linear[l + 3], this.tx[s], this.ty[s])
+    }
+
+    # Cuts the rectangle in sx0..sy1 to the bounds of the node's local box.
+    method spread(^scene :: Scene, s :: int) {
+        # Sizes are never negative, so without a turn this is all there is.
+        var x0 is this.tx[s]
+        var y0 is this.ty[s]
+        var x1 is x0 + scene.w[s]
+        var y1 is y0 + scene.h[s]
+        if this.frame_[s] != NONE then {
+            const m is this.frame_[s] * 4
+            for c while c < 4 do c += 1 {
+                const px is if c % 2 == 0 then 0.0 else scene.w[s]
+                const py is if c < 2 then 0.0 else scene.h[s]
+                const wx is this.linear[m] * px + this.linear[m + 2] * py + this.tx[s]
+                const wy is this.linear[m + 1] * px + this.linear[m + 3] * py + this.ty[s]
+                if c == 0 or wx < x0 then x0 is wx
+                if c == 0 or wy < y0 then y0 is wy
+                if c == 0 or wx > x1 then x1 is wx
+                if c == 0 or wy > y1 then y1 is wy
+            }
+        }
+        this.sx0 is larger(x0, this.sx0)
+        this.sy0 is larger(y0, this.sy0)
+        this.sx1 is smaller(x1, this.sx1)
+        this.sy1 is smaller(y1, this.sy1)
+    }
+
+    # Sets sx0..sy1 to what the canvas and the clips above a node leave of it.
+    method surround(^scene :: Scene, s :: int) {
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is this.width
+        this.sy1 is this.height
+        var p is scene.parent[s]
+        while p != NONE {
+            if scene.clip[p] then this.spread(^scene, p)
+            p is scene.parent[p]
+        }
+    }
+
+    # Works out a node's own box within sx0..sy1, and damages the old and new.
+    method settleBox(^scene :: Scene, s :: int, ^damage :: float[]) {
+        const b is s * 4
+        this.spoilArea(^scene, ^damage, this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+        this.spread(^scene, s)
+        const paints is scene.kind[s] == .Rect or scene.kind[s] == .Text
+        const some is paints and this.sx1 > this.sx0 and this.sy1 > this.sy0
+        this.box[b] is if some then this.sx0 else 0.0
+        this.box[b + 1] is if some then this.sy0 else 0.0
+        this.box[b + 2] is if some then this.sx1 else 0.0
+        this.box[b + 3] is if some then this.sy1 else 0.0
+        if some and not this.is_large[s] then {
+            if this.isLarge(s) and scene.kind[s] == .Rect then {
+                this.is_large[s] is true
+                @push(this.large, s)
+            }
+        }
+        this.spoilArea(^scene, ^damage, this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+    }
+
+    # ---- what must be repainted
+
+    # Adds a rectangle, grown a pixel for antialiasing. Overlapping ones merge,
+    # and those with little between them.
+    method spoilArea(^scene :: Scene, ^damage :: float[], x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+        if x1 <= x0 or y1 <= y0 then return
+        const ax is @float(@int(within(x0 - 1.0, this.width)))
+        const ay is @float(@int(within(y0 - 1.0, this.height)))
+        const bx is within(@float(@int(within(x1, this.width))) + 2.0, this.width)
+        const by is within(@float(@int(within(y1, this.height))) + 2.0, this.height)
+        if bx <= ax or by <= ay then return
+        # The last area is the likeliest to have it all: neighbors come in turn.
+        const l is @length(damage) - 4
+        if l >= 0 then {
+            if damage[l] <= ax and damage[l + 1] <= ay and damage[l + 2] >= bx and damage[l + 3] >= by then return
+        }
+        if this.subject != NONE then {
+            if this.isHidden(^scene, ax, ay, bx, by) then return
+        }
+        this.joinArea(^damage, ax, ay, bx, by)
+    }
+
+    method joinArea(^damage :: float[], x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+        var ax is x0
+        var ay is y0
+        var bx is x1
+        var by is y1
+        const crowded is this.joins > MAX_RECTS
+        var i is 0
+        while i < @length(damage) {
+            var apart is damage[i] >= bx or damage[i + 2] <= ax or damage[i + 1] >= by or damage[i + 3] <= ay
+            if apart then {
+                # Neighbors are cheaper to paint together, gap and all.
+                const w is larger(bx, damage[i + 2]) - smaller(ax, damage[i])
+                const h is larger(by, damage[i + 3]) - smaller(ay, damage[i + 1])
+                const gap is w * h - (bx - ax) * (by - ay) - (damage[i + 2] - damage[i]) * (damage[i + 3] - damage[i + 1])
+                if gap * GAP_SHARE < this.width * this.height then apart is false
+            }
+            if apart and not crowded then {
+                i += 4
+            } else {
+                # Nothing new.
+                if damage[i] <= ax and damage[i + 1] <= ay and damage[i + 2] >= bx and damage[i + 3] >= by then return
+                ax is smaller(ax, damage[i])
+                ay is smaller(ay, damage[i + 1])
+                bx is larger(bx, damage[i + 2])
+                by is larger(by, damage[i + 3])
+                takeOut(^damage, i)
+                # The merged one may now touch others.
+                i is 0
+            }
+        }
+        if @length(damage) >= MAX_RECTS * 4 then {
+            this.joins += 1
+            var best is 0
+            var fewest is 0.0
+            for k while k < @length(damage) do k += 4 {
+                const w is larger(bx, damage[k + 2]) - smaller(ax, damage[k])
+                const h is larger(by, damage[k + 3]) - smaller(ay, damage[k + 1])
+                const extra is w * h - (damage[k + 2] - damage[k]) * (damage[k + 3] - damage[k + 1])
+                if k == 0 or extra < fewest then {
+                    best is k
+                    fewest is extra
+                }
+            }
+            ax is smaller(ax, damage[best])
+            ay is smaller(ay, damage[best + 1])
+            bx is larger(bx, damage[best + 2])
+            by is larger(by, damage[best + 3])
+            takeOut(^damage, best)
+            this.joinArea(^damage, ax, ay, bx, by)
+            return
+        }
+        @push(damage, ax)
+        @push(damage, ay)
+        @push(damage, bx)
+        @push(damage, by)
+    }
+
+    # ---- what hides what
+
+    method isLarge(s :: int) returns tetra {
+        const b is s * 4
+        return (this.box[b + 2] - this.box[b]) * (this.box[b + 3] - this.box[b + 1]) * COVER_SHARE >= this.width * this.height
+    }
+
+    # Lists the large boxes nothing shows through, with the area each hides.
+    method findCovers(^scene :: Scene) {
+        while @length(this.lids) > 0 {
+            @pop(this.lids)
+        }
+        while @length(this.covered) > 0 {
+            @pop(this.covered)
+        }
+        var i is 0
+        while i < @length(this.large) {
+            const s is this.large[i]
+            if this.isLarge(s) then {
+                if @length(this.lids) < MAX_COVERS then this.addCover(^scene, s)
+                i += 1
+            } else {
+                this.is_large[s] is false
+                this.large[i] is this.large[@length(this.large) - 1]
+                @pop(this.large)
+            }
+        }
+    }
+
+    method addCover(^scene :: Scene, s :: int) {
+        if scene.kind[s] != .Rect or scene.color[s] % 256 != 255 or scene.opacity[s] < 1.0 then return
+        if this.frame_[s] != NONE then return
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is this.width
+        this.sy1 is this.height
+        this.cutToSolid(^scene, s)
+        var p is scene.parent[s]
+        while p != NONE {
+            if scene.opacity[p] < 1.0 then return
+            if scene.clip[p] and scene.detail[p] > 0.0 then {
+                # A rounded clip cuts off the corners.
+                if scene.kind[p] != .Rect or this.frame_[p] != NONE then return
+                this.cutToSolid(^scene, p)
+            }
+            p is scene.parent[p]
+        }
+        if this.sx1 <= this.sx0 or this.sy1 <= this.sy0 then return
+        @push(this.lids, s)
+        @push(this.covered, this.sx0)
+        @push(this.covered, this.sy0)
+        @push(this.covered, this.sx1)
+        @push(this.covered, this.sy1)
+    }
+
+    # Cuts sx0..sy1 to the whole pixels a box fills. A rounded corner reaches
+    # 0.293 of its radius into the box, measured along the sides.
+    method cutToSolid(^scene :: Scene, s :: int) {
+        const b is s * 4
+        const inset is if scene.detail[s] > 0.0 then scene.detail[s] * 0.3 + 1.0 else 0.0
+        this.sx0 is larger(this.sx0, roundUp(this.box[b] + inset))
+        this.sy0 is larger(this.sy0, roundUp(this.box[b + 1] + inset))
+        this.sx1 is smaller(this.sx1, @float(@int(this.box[b + 2] - inset)))
+        this.sy1 is smaller(this.sy1, @float(@int(this.box[b + 3] - inset)))
+    }
+
+    # Whether what the subject draws in a rectangle is hidden. The covers are
+    # those of the last frame: one that changed since damages all it covered.
+    method isHidden(^scene :: Scene, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        for i while i < @length(this.lids) do i += 1 {
+            if this.coversArea(i, x0, y0, x1, y1) then {
+                if standing(^scene, this.lids[i], this.subject) == ABOVE then return true
+            }
+        }
+        return false
+    }
+
+    method coversArea(i :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const c is i * 4
+        return this.covered[c] <= x0 and this.covered[c + 1] <= y0 and this.covered[c + 2] >= x1 and this.covered[c + 3] >= y1
+    }
+
+    # The topmost box that hides everything below it in a rectangle, or NONE.
+    public method coverOf(^scene :: Scene, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns int {
+        var best is NONE
+        for i while i < @length(this.lids) do i += 1 {
+            if this.coversArea(i, x0, y0, x1, y1) then {
+                if best == NONE then best is this.lids[i]
+                else if standing(^scene, this.lids[i], best) != BELOW then best is this.lids[i]
+            }
+        }
+        return best
+    }
+
+    # The node and everything under it is no longer seen.
+    method hide(^scene :: Scene, s :: int, ^damage :: float[]) {
+        this.vanish(^scene, s, ^damage)
+        this.spoil(^scene, s)
+        var c is scene.first[s]
+        while c != NONE {
+            this.hide(^scene, c, ^damage)
+            c is scene.next[c]
+        }
+    }
+
+    method vanish(^scene :: Scene, s :: int, ^damage :: float[]) {
+        const b is s * 4
+        this.spoilArea(^scene, ^damage, this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+        for k while k < 4 do k += 1 {
+            this.box[b + k] is 0.0
+        }
+        # Nothing inside either: the row, if there is one, no longer counts.
+        const row is scene.family[s]
+        if row != NONE then this.home[row] is NONE
+    }
+
+    # Every chunk of a node's children must be worked out again.
+    method spoil(^scene :: Scene, s :: int) {
+        var c is scene.firstChunk(s)
+        while c != NONE {
+            this.stale[c] is true
+            c is scene.chunk_next[c]
+        }
+    }
+
+    # Works out `inside` from the children.
+    method collect(^scene :: Scene, s :: int) {
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is 0.0
+        this.sy1 is 0.0
+        const head is scene.firstChunk(s)
+        if head == NONE then {
+            this.includeRun(^scene, scene.first[s], scene.slots())
+        } else {
+            var c is head
+            while c != NONE {
+                if this.stale[c] then this.measureChunk(^scene, c)
+                c is scene.chunk_next[c]
+            }
+            this.sx0 is 0.0
+            this.sy0 is 0.0
+            this.sx1 is 0.0
+            this.sy1 is 0.0
+            c is head
+            while c != NONE {
+                const b is c * 4
+                this.include(this.span[b], this.span[b + 1], this.span[b + 2], this.span[b + 3])
+                c is scene.chunk_next[c]
+            }
+        }
+        const row is scene.family[s]
+        if row == NONE then return
+        this.home[row] is s
+        const i is row * 4
+        this.inside[i] is this.sx0
+        this.inside[i + 1] is this.sy0
+        this.inside[i + 2] is this.sx1
+        this.inside[i + 3] is this.sy1
+    }
+
+    method measureChunk(^scene :: Scene, c :: int) {
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is 0.0
+        this.sy1 is 0.0
+        this.includeRun(^scene, scene.chunk_first[c], scene.chunk_count[c])
+        const b is c * 4
+        this.span[b] is this.sx0
+        this.span[b + 1] is this.sy0
+        this.span[b + 2] is this.sx1
+        this.span[b + 3] is this.sy1
+        this.stale[c] is false
+    }
+
+    # Widens sx0..sy1 by the reach of up to `count` siblings.
+    method includeRun(^scene :: Scene, start_ :: int, count :: int) {
+        var c is start_
+        for i while i < count and c != NONE do i += 1 {
+            const b is c * 4
+            this.include(this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3])
+            const i4 is this.insideRow(^scene, c) * 4
+            if i4 >= 0 then this.include(this.inside[i4], this.inside[i4 + 1], this.inside[i4 + 2], this.inside[i4 + 3])
+            c is scene.next[c]
+        }
+    }
+
+    method include(x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+        if x1 <= x0 then return
+        const none is this.sx1 <= this.sx0
+        if none or x0 < this.sx0 then this.sx0 is x0
+        if none or y0 < this.sy0 then this.sy0 is y0
+        if none or x1 > this.sx1 then this.sx1 is x1
+        if none or y1 > this.sy1 then this.sy1 is y1
+    }
+
+    # The row of `inside` that holds for a node, or NONE if nothing is inside.
+    method insideRow(^scene :: Scene, s :: int) returns int {
+        const row is scene.family[s]
+        if row == NONE then return NONE
+        return if this.home[row] == s then row else NONE
+    }
+
+    # Whether anything is drawn below a node.
+    public method holds(^scene :: Scene, s :: int) returns tetra {
+        const i is this.insideRow(^scene, s) * 4
+        return i >= 0 and this.inside[i + 2] > this.inside[i]
+    }
+
+    public method insideOf(^scene :: Scene, s :: int) returns float[] {
+        const row is this.insideRow(^scene, s)
+        return if row == NONE then [0.0, 0.0, 0.0, 0.0] else @slice(this.inside, row * 4, 4)
+    }
+
+    # What a node and everything below it cover.
+    public method reachOf(^scene :: Scene, s :: int) returns float[] {
+        this.measure(^scene, s)
+        return [this.rx0, this.ry0, this.rx1, this.ry1]
+    }
+
+    # The same into rx0..ry1, as making an array for every changed node costs more
+    # than all the rest of following it.
+    method measure(^scene :: Scene, s :: int) {
+        const b is s * 4
+        this.rx0 is this.box[b]
+        this.ry0 is this.box[b + 1]
+        this.rx1 is this.box[b + 2]
+        this.ry1 is this.box[b + 3]
+        const i is this.insideRow(^scene, s) * 4
+        if i < 0 then return
+        if this.inside[i + 2] <= this.inside[i] then return
+        const drawn is this.rx1 > this.rx0
+        if not drawn or this.inside[i] < this.rx0 then this.rx0 is this.inside[i]
+        if not drawn or this.inside[i + 1] < this.ry0 then this.ry0 is this.inside[i + 1]
+        if not drawn or this.inside[i + 2] > this.rx1 then this.rx1 is this.inside[i + 2]
+        if not drawn or this.inside[i + 3] > this.ry1 then this.ry1 is this.inside[i + 3]
+    }
+
+    # ---- passing a change of reach up the tree
+
+    # Has the parent's `inside` worked out again, if this node's change of reach
+    # can have altered it. Most cannot, which spares going through its siblings.
+    method tell(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float, depth :: int) {
+        const p is scene.parent[s]
+        if p == NONE then return
+        this.measure(^scene, s)
+        const was is x1 > x0
+        const now is this.rx1 > this.rx0
+        const moved is this.rx0 != x0 or this.ry0 != y0 or this.rx1 != x1 or this.ry1 != y1
+        var same is true
+        const i is this.insideRow(^scene, p) * 4
+        const holds_ is i >= 0 and this.inside[i + 2] > this.inside[i]
+        if not holds_ then same is not now
+        else {
+            const e0 is this.inside[i]
+            const e1 is this.inside[i + 1]
+            const e2 is this.inside[i + 2]
+            const e3 is this.inside[i + 3]
+            # It held an edge in place and has let go, or sticks out past one.
+            if was then {
+                if x0 <= e0 and not (now and this.rx0 == x0) then same is false
+                if y0 <= e1 and not (now and this.ry0 == y0) then same is false
+                if x1 >= e2 and not (now and this.rx1 == x1) then same is false
+                if y1 >= e3 and not (now and this.ry1 == y1) then same is false
+            }
+            if now then {
+                if this.rx0 < e0 or this.ry0 < e1 or this.rx1 > e2 or this.ry1 > e3 then same is false
+            }
+        }
+        const c is scene.chunk[s]
+        if moved and c != NONE then {
+            this.stale[c] is true
+            same is false
+        }
+        if not same then this.wait(p, depth - 1)
+    }
+
+    method wait(s :: int, depth :: int) {
+        if this.waiting[s] then return
+        while @length(this.levels) <= depth {
+            @push(this.levels, NONE)
+        }
+        this.waiting[s] is true
+        this.level_next[s] is this.levels[depth]
+        this.levels[depth] is s
+    }
+
+    method gather(^scene :: Scene) {
+        for d is @length(this.levels) - 1 while d >= 0 do d -= 1 {
+            while this.levels[d] != NONE {
+                const s is this.levels[d]
+                this.levels[d] is this.level_next[s]
+                this.waiting[s] is false
+                this.measure(^scene, s)
+                const x0 is this.rx0
+                const y0 is this.ry0
+                const x1 is this.rx1
+                const y1 is this.ry1
+                this.collect(^scene, s)
+                this.tell(^scene, s, x0, y0, x1, y1, d)
+            }
+        }
+    }
+
+    # ---- what is in a rectangle, or under a point
+
+    public method boxMeets(s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const b is s * 4
+        return meet(this.box[b], this.box[b + 1], this.box[b + 2], this.box[b + 3], x0, y0, x1, y1)
+    }
+
+    public method insideMeets(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const b is this.insideRow(^scene, s) * 4
+        if b < 0 then return false
+        return meet(this.inside[b], this.inside[b + 1], this.inside[b + 2], this.inside[b + 3], x0, y0, x1, y1)
+    }
+
+    # Whether any of a node or what is below it can be in a rectangle.
+    public method reachMeets(^scene :: Scene, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        return this.boxMeets(s, x0, y0, x1, y1) or this.insideMeets(^scene, s, x0, y0, x1, y1)
+    }
+
+    public method spanMeets(c :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const b is c * 4
+        return meet(this.span[b], this.span[b + 1], this.span[b + 2], this.span[b + 3], x0, y0, x1, y1)
+    }
+
+    # The topmost node at a point, or NONE.
+    public method hitTest(^scene :: Scene, px :: float, py :: float) returns int {
+        if this.root == NONE then return NONE
+        return this.hit(^scene, this.root, px, py)
+    }
+
+    method hit(^scene :: Scene, s :: int, px :: float, py :: float) returns int {
+        if not this.reachMeets(^scene, s, px, py, px, py) then return NONE
+        if this.insideMeets(^scene, s, px, py, px, py) then {
+            if not scene.clip[s] or this.covers(^scene, s, px, py) then {
+                if scene.stacked[s] then {
+                    const order is paintOrder(^scene, s)
+                    for i is @length(order) - 1 while i >= 0 do i -= 1 {
+                        const found is this.hit(^scene, order[i], px, py)
+                        if found != NONE then return found
+                    }
+                } else {
+                    var c is scene.last(s)
+                    while c != NONE {
+                        const part is scene.chunk[c]
+                        if part != NONE and not this.spanMeets(part, px, py, px, py) then {
+                            c is scene.prev[scene.chunk_first[part]]
+                        } else {
+                            const found is this.hit(^scene, c, px, py)
+                            if found != NONE then return found
+                            c is scene.prev[c]
+                        }
+                    }
+                }
+            }
+        }
+        const solid is this.box[s * 4 + 2] > this.box[s * 4]
+        if solid and scene.hittable[s] and this.covers(^scene, s, px, py) then return s
+        return NONE
+    }
+
+    # Whether the point is inside a node's own box, however it is transformed.
+    method covers(^scene :: Scene, s :: int, px :: float, py :: float) returns tetra {
+        const m is this.world(s)
+        const a is m[0]
+        const b is m[1]
+        const c is m[2]
+        const d is m[3]
+        const det is a * d - b * c
+        if det == 0.0 then return false
+        const dx is px - m[4]
+        const dy is py - m[5]
+        const x is (d * dx - c * dy) / det
+        const y is (a * dy - b * dx) / det
+        return x >= 0.0 and y >= 0.0 and x < scene.w[s] and y < scene.h[s]
+    }
+}
+
+# Whether bounds meet a rectangle. They count as a pixel wider, as the damage
+# around them is.
+function meet(b0 :: float, b1 :: float, b2 :: float, b3 :: float, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+    if b2 <= b0 then return false
+    return b0 - 1.0 < x1 and b2 + 1.0 > x0 and b1 - 1.0 < y1 and b3 + 1.0 > y0
+}
+
+function isShown(^scene :: Scene, s :: int) returns tetra {
+    return scene.visible[s] and scene.opacity[s] > 0.0
+}
+
+function depthOf(^scene :: Scene, s :: int) returns int {
+    var depth is 0
+    var p is scene.parent[s]
+    while p != NONE {
+        depth += 1
+        p is scene.parent[p]
+    }
+    return depth
+}
+
+# A node's children, lowest z first; equal z keeps document order.
+# Only needed for a `stacked` node; the others' children are in order already.
+public function paintOrder(^scene :: Scene, s :: int) returns int[] {
+    var order :: int[] is []
+    var c is scene.first[s]
+    while c != NONE {
+        @push(order, c)
+        var i is @length(order) - 1
+        while i > 0 {
+            if scene.z[order[i - 1]] <= scene.z[c] then break
+            order[i] is order[i - 1]
+            i -= 1
+        }
+        order[i] is c
+        c is scene.next[c]
+    }
+    return order
+}
+
+# This many damaged areas are kept apart. More are joined where that adds the
+# least to paint, and after as many joins again all become one: then most of the
+# canvas changed, and looking for the best join would cost more than it saves.
+const MAX_RECTS is 32
+# Areas are joined if that adds less than this share of the canvas.
+const GAP_SHARE is 500.0
+
+# A box must have this share of the canvas to be remembered as covering others.
+const COVER_SHARE is 16.0
+const MAX_COVERS is 16
+# How far to look for one sibling from another, before giving up.
+const NEAR is 64
+
+# Where one node is drawn against another.
+const BELOW is 0
+const ABOVE is 1
+# Above it because it is inside it.
+const WITHIN is 2
+
+# Where `c` stands against `s`. BELOW also when it would take long to find out.
+function standing(^scene :: Scene, c :: int, s :: int) returns int {
+    var a is s
+    while a != NONE {
+        const p is scene.parent[a]
+        # The child of `p` that holds `c`, if any does.
+        var k is c
+        while k != NONE {
+            if k == a then return if a == s and c != s then WITHIN else BELOW
+            if scene.parent[k] == p then return if isLater(^scene, p, k, a) then ABOVE else BELOW
+            k is scene.parent[k]
+        }
+        a is p
+    }
+    return BELOW
+}
+
+# Whether `k` is drawn after `a`, both children of `p`.
+function isLater(^scene :: Scene, p :: int, k :: int, a :: int) returns tetra {
+    if p == NONE then return false
+    if scene.stacked[p] and scene.z[k] != scene.z[a] then return scene.z[k] > scene.z[a]
+    var after is scene.next[k]
+    var before is scene.prev[k]
+    for i while i < NEAR do i += 1 {
+        if after == NONE or before == a then return true
+        if before == NONE or after == a then return false
+        after is scene.next[after]
+        before is scene.prev[before]
+    }
+    return false
+}
+
+# `v`, never negative, up to the next whole number.
+function roundUp(v :: float) returns float {
+    const whole is @float(@int(v))
+    return if whole < v then whole + 1.0 else whole
+}
+
+function takeOut(^damage :: float[], i :: int) {
+    # Fill the hole with the last rectangle.
+    const tail is @length(damage) - 4
+    for k while k < 4 do k += 1 {
+        damage[i + k] is damage[tail + k]
+    }
+    for k while k < 4 do k += 1 {
+        @pop(damage)
+    }
+}
+
+# `v` held to 0..top. NaN becomes 0.
+function within(v :: float, top :: float) returns float {
+    if not (v > 0.0) then return 0.0
+    if v > top then return top
+    return v
+}
+
+function smaller(a :: float, b :: float) returns float {
+    return if a < b then a else b
+}
+
+function larger(a :: float, b :: float) returns float {
+    return if a > b then a else b
+}

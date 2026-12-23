@@ -1,0 +1,138 @@
+module markup from "../markup.doxa"
+module patch from "../patch.doxa"
+import Scene, NONE, DESKTOP from "../scene.doxa"
+
+function fails(source :: string, wanted :: string) {
+    var s is Scene.new()
+    const doc is markup.load(^s, source, 800, 600)
+    @assert(doc.error == wanted, "for: {source}\n  wanted: {wanted}\n  got: {doc.error}")
+}
+
+# `inside` as the desktop's members.
+function desk(inside :: string) returns string {
+    return "root \{ system \{\} desktop \{ size (800, 600) " + inside + " \} \}"
+}
+
+const FITTED is "root \{
+    system \{ app \{ id one size ($screen_width, 40) position (5, $screen_height) \} \}
+    desktop \{ size ($screen_width, $screen_height) nodes [
+        rect \{ id bar size ($screen_height, 9) position ($screen_width, 3) radius $screen_height size ($screen_width, 10) \}
+        rect \{ id free size (10, 10) position (1, 2) \}
+        rect \{ id taken size ($screen_width, $screen_height) position ($screen_width, 0) \}
+        text \{ id big text_size $screen_height body \"a\" \}
+        transform \{ id turn matrix (1, 0, 0, 1, $screen_width, $screen_height) \}
+        transform \{ id held matrix (1, 0, 0, 1, $screen_width, $screen_height) \}
+    ] \}
+\}"
+
+function numbersOf(^s :: Scene, n :: int) returns float[] {
+    var out :: float[] is []
+    for k while k < 6 do k += 1 {
+        @push(out, s.matrixAt(n, k))
+    }
+    each v in [s.x[n], s.y[n], s.w[n], s.h[n], s.detail[n]] {
+        @push(out, v)
+    }
+    return out
+}
+
+function expectSame(^a :: Scene, ^b :: Scene, owner :: int, id :: string) {
+    const got is numbersOf(^a, a.find(owner, id))
+    const wanted is numbersOf(^b, b.find(owner, id))
+    each v at i in got {
+        @assert(v == wanted[i], "{id} after a resize: {got}, not {wanted}")
+    }
+}
+
+# A resized scene has the numbers of one loaded at that size, and keeps what was
+# done to it.
+function resizing() {
+    var s is Scene.new()
+    const doc is markup.load(^s, FITTED, 800, 600)
+    @assert(doc.error == "", doc.error)
+    const wrong is patch.apply(^s, DESKTOP, [
+        patch.setSize("taken", 30.0, 40.0),
+        patch.setProperty("taken", "position", "(7, 8)"),
+        patch.setTransform("held", [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]),
+        patch.insertChild("free", 0, "text \{ id added body \"mine\" \}"),
+    ])
+    @assert(@length(wrong) == 0, "patches: {wrong}")
+    s.settle()
+
+    # What follows the screen has to survive a move to another scene.
+    var moved is Scene.new()
+    const root is s.moveTo(^moved, doc.root)
+    moved.settle()
+    moved.resize(640, 5000)
+    @assert(moved.first[root] == moved.parent[moved.find(DESKTOP, "bar")], "the desktop is first")
+
+    const bar is moved.find(DESKTOP, "bar")
+    @assert(moved.w[bar] == 640.0 and moved.h[bar] == 10.0, "the last size counts: {moved.w[bar]} x {moved.h[bar]}")
+    @assert(moved.detail[moved.find(DESKTOP, "big")] == 4096.0, "a text size stays in range")
+    const taken is moved.find(DESKTOP, "taken")
+    @assert(moved.w[taken] == 30.0 and moved.h[taken] == 40.0 and moved.x[taken] == 7.0, "a changed number stays")
+    @assert(moved.matrixAt(moved.find(DESKTOP, "held"), 4) == 5.0, "a changed matrix stays")
+    @assert(moved.body(moved.find(DESKTOP, "added")) == "mine", "added nodes stay")
+    @assert(not moved.touched[moved.find(DESKTOP, "free")], "a node that follows nothing is left alone")
+
+    # The same sizes as loading there gives.
+    var small is Scene.new()
+    markup.load(^small, FITTED, 320, 200)
+    moved.resize(320, 200)
+    each id in ["bar", "free", "turn", "big"] {
+        expectSame(^moved, ^small, DESKTOP, id)
+    }
+    expectSame(^moved, ^small, 1, "one")
+}
+
+public function run() {
+    @assert(markup.sameWords(), "both files number the words alike")
+    resizing()
+    var s is Scene.new()
+    const doc is markup.load(^s, "root \{
+    system \{ app \{ id one size (10, 10,) \} app \{ id \"two\" size (20, 20) nodes [ text \{ id t body \"$screen_width\" \} ] \} \}
+    desktop \{ // a comment
+        size ($screen_width, $screen_height)
+        background (1, 2, 3, 4)
+        nodes [ rect \{ id t position (-1.5, 2) size (3, 4) nodes [ text \{ text_size 9 \} ] \} ]
+    \}
+\}", 800, 600)
+    @assert(doc.error == "", doc.error)
+    @assert(s.w[doc.desktop] == 800.0 and s.h[doc.desktop] == 600.0, "variables")
+    @assert(s.color[doc.desktop] == 16909060, "color")
+    @assert(doc.apps == 2, "apps are numbered")
+    @assert(s.first[doc.root] == doc.desktop, "the desktop is below the apps")
+    const mine is s.find(DESKTOP, "t")
+    const theirs is s.find(2, "t")
+    @assert(mine != NONE and theirs != NONE and mine != theirs, "one id, two owners")
+    @assert(s.x[mine] == -1.5, "negative and fractional numbers")
+    @assert(s.body(theirs) == "$screen_width", "variables are not replaced inside strings")
+
+    fails("", "1:1: a file starts with 'root'")
+    fails("root \{ system \{\} \}", "1:19: root needs a desktop")
+    fails("root \{ desktop \{ size (1, 1) \} \}", "1:33: root needs a system")
+    fails("root \{ system \{\} desktop \{ size (1, 1)", "1:39: expected '\}' before the end of the file")
+    fails(desk("colour (1, 2, 3, 4)"), "1:44: unknown property 'colour' for this kind of node")
+    fails(desk("background (1, 2, 300, 4)"), "1:55: color channels go from 0 to 255")
+    fails(desk("nodes [ circle \{\} ]"), "1:52: unknown node 'circle'")
+    fails(desk("nodes [ rect \{ size (0, 5) \} ]"), "1:52: rect needs a size above zero")
+    fails(desk("nodes [ text \{ body \"a \} ]"), "1:64: string is not closed on its line")
+    fails(desk("nodes [ text \{ body word \} ]"), "1:64: expected a quoted string")
+    fails(desk("nodes [ text \{ id a \} text \{ id a \} ]"), "1:76: id 'a' is already used")
+    fails(desk("position (1 2)"), "1:56: expected ',', found '2'")
+    fails(desk("position (1, 99999999999)"), "1:57: number out of range")
+    fails(desk("z 1.2.3"), "1:46: malformed number")
+    fails(desk("opacity 2"), "1:52: opacity goes from 0 to 1")
+    fails(desk("z $screen_width"), "1:46: 'z' cannot use the size of the screen")
+    fails(desk("; "), "1:44: unexpected character")
+    fails(desk("") + " extra", "1:49: unexpected text after root's closing brace")
+
+    # hostile nesting is an error, not a stack overflow
+    var deep is ""
+    for i while i < 5000 do i += 1 {
+        @push(deep, "container \{ nodes [ ")
+    }
+    var t is Scene.new()
+    const bad is markup.load(^t, desk("nodes [ " + deep), 800, 600)
+    @assert(@find(bad.error, "nested too deeply") > 0, bad.error)
+}

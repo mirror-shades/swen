@@ -1,110 +1,147 @@
 # Swen
 
-Swen is an experimental compositor aimed at providing native vector-based rendering which apps can access using a simple markup-based DSL. 
+Swen is an experimental compositor, written in [Doxa](https://github.com/mirror-shades/doxa),
+that renders native apps itself. An app describes its UI in a small markup
+language and then sends changes to it. It needs no graphics runtime and no frame
+loop of its own.
 
-![Example Screenshot](./example.png)
+![Two apps over a desktop](./examples/apps.png)
+
+> **Status:** early prototype. Apps connect over a socket, draw and get input, inside
+> one window. See [plan.md](./plan.md).
 
 ## Building
 
-### Supported Platform (Current)
-
-Swen is **Linux-first** right now.
-
-- **Supported (now):** Linux (SDL2 window + OpenGL context) with **Skia Ganesh (OpenGL)** rendering.
-- **Not supported (yet):** Windows/macOS (not tested; expect follow-up work for platform-specific GL/EGL details).
-
-### Skia GPU backend (OpenGL) (only backend)
+Linux only. You need `doxa` on your `PATH`, `pkg-config`, and the development
+files of Cairo and SDL2.
 
 ```sh
-zig build run
+doxa run build.doxa              # builds bin/swen
+doxa run build.doxa -- test      # builds and runs the tests
+doxa run build.doxa -- demo      # builds bin/swen-demo, an app to run beside `swen run`
+doxa run build.doxa -- launcher  # builds bin/swen-launcher, which starts programs
+doxa run build.doxa -- apps      # tests connected apps; build swen, demo and launcher first
+doxa run build.doxa -- bench     # builds and runs the benchmark
+doxa run build.doxa -- race      # compares with Qt in detail; takes 2 minutes
+doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minutes
 ```
 
-This uses SDL2 for windowing/events and an OpenGL **3.3 core** context, then renders via Skia Ganesh.
+`compare/launcher.py` compares the launcher with rofi.
 
-You must provide a Skia build (headers + library) via build options:
+The first build also compiles the Zig parts and can take a minute or two. After
+that it takes seconds.
 
 ```sh
-zig build run -Dskia_root=/path/to/skia -Dskia_lib=/path/to/libskia.a
+bin/swen run root.swen --stats            # r reloads the file, escape quits
+bin/swen run root.swen --launcher bin/swen-launcher   # control+alt+space opens it
+bin/swen shot examples/apps.swen out.png --size 640x420
+bin/swen dump examples/apps.swen          # the scene tree with its bounds
+bin/swen check root.swen
 ```
 
-## Premise
+## How it works
 
-Swen is inspired by the NeWS operating system and informed by modern UI frameworks like Flutter. By offloading graphics runtime from the app to the compositor, native apps no longer need their own graphics runtime or frame loop. Since rendering for most UI only needs to happen upon state change, a system of caching and diffing should allow noticeable resource efficiency compared to X11 or Wayland. 
+```
+ .swen ──markup──┐
+                 ├──> Scene ──changes──> Layout ──damage──> paint ──> pixels ──> SDL
+ patches ────────┘   (retained)         (retained)
+```
 
-The backend takes a hybrid approach: **the CPU does scheduling/allocation**, and the GPU does high-throughput pixel work. Inspired by Vello's hybrid mode work, the long-term direction is **tile-based rendering** (bin + sort + merge tile work, cache aggressively, and redraw only dirty tiles) with **bounded GPU memory** (flush in chunks rather than failing on overflow).
+| File | Contents |
+| --- | --- |
+| `src/scene.doxa` | The retained scene: nodes, tree, properties |
+| `src/pool.doxa` | Text storage for the scene |
+| `src/markup.doxa`, `src/scan.zig` | What `.swen` markup means; taking its text apart |
+| `src/patch.doxa` | Patch ops: how an app changes its nodes |
+| `src/layout.doxa` | Where everything is, hit-testing, damage |
+| `src/paint.doxa` | Turns the damaged part into drawing calls |
+| `src/apps.doxa` | Connected apps: their messages and their part of the scene |
+| `src/input.doxa` | Who gets the keyboard and the pointer: [security.md](./security.md) |
+| `src/protocol.doxa`, `src/wire.zig` | What messages say; sockets and buffers |
+| `src/demo.doxa`, `src/launcher.doxa` | Apps in their own process |
+| `src/main.doxa` | Command line and event loop |
+| `src/host.zig` | Drawing, with Cairo for what is turned or not ASCII, and SDL. Doxa reaches C through Zig, so this file, `wire.zig` and `scan.zig` are Zig |
 
-## Current Scope (v0)
+## Built around arenas
 
-- **Native apps first:** markup + patch ops drive a retained scene; apps do not run their own renderer or frame loop.
-- **Single backend:** Skia Ganesh (OpenGL) for now.
-- **Host/harness:** SDL2 is used for window creation + input/events + GL context while the core scene/IR/dirtiness model solidifies.
-- **Later milestone:** hosting legacy apps as opaque Wayland surfaces (Wayland server + texture import/composite) after native apps are working.
+In Doxa every block is an arena: what it allocates is freed at its `}`, and
+nothing is freed earlier. That suits a compositor, as long as each value lives in
+the right block.
 
+```
+document   one loaded file        scene, layout          dropped on reload
+└─ event   one turn of the loop   damage, patches        dropped every turn
+```
 
-## Architecture
+- **What only a frame needs is computed, used and dropped.** Damage, sorted children
+  and decoded text are plain values in the event's block.
+- **Positions are kept, and follow the scene's list of changes.** So a change costs
+  what it touches, not what the scene holds. The tests check that they equal a layout
+  made from nothing after every random change.
+- **What outlives a frame is only ever written in place.** Storing a string or
+  struct into something long-lived would keep the old one alive too, so the scene
+  holds none. Properties are scalars in arrays indexed by node, children are linked
+  by index, removed nodes are recycled, and text is bytes in one pool that is
+  compacted in place.
+- **Reloading is leaving a block.** The old document goes all at once.
+- **So is shrinking.** An arena cannot give back part of itself. When most of a
+  scene's slots or text are unused, the live nodes move to another scene, the old
+  block ends, and nothing needs repainting.
+- **Pass the scene with `^`.** By value, a function that also writes through another
+  `^` parameter gets a copy of the whole scene.
 
-The compositor reads a form of markup written as a .swen file. This is parsed into an scene tree and made into a global scene tree much like Flutter. When an app is launched which provides a .swen file, it is parsed and inserted into the scene tree. The apps UI is sandboxed from writing to other apps, and is limited to receiving events which are explicitly requested within its scene tree. Apps communicate changes to the scene tree via **patch ops** (high-level operations like `SetText`, `SetPosition`, etc.), which are distinct from the compositor's internal **render IR** (low-level rendering instructions used for tile-based GPU rendering).
+The soak test holds the design to this: 30,000 frames that each change text, move a
+node and replace children must not make the process grow. The spike test does the
+same for 100,000 nodes that come and go.
 
-## Pipeline (end-to-end)
+To see what the compiler decided about copies and lifetimes, compile with
+`--emit-memory` and run `doxa report`.
 
-### 1) Boot / initial frame
-- Desktop markup (e.g. `root.swen`) is parsed into a retained **scene tree** (desktop/system + nodes).
-- The compositor lowers the retained tree into a compositor-internal **render IR** (stable ids + bounds + paint + clip state).
-- The compositor performs **tile scheduling**: compute covered tiles, sort by tile, merge, and build per-tile draw batches for the first frame.
-- Renderer objects persist; the main loop polls events and renders the current **frame snapshot** produced by the scheduler/backend.
+## Markup
 
-### 2) App launch / insertion into global scene
-- An app provides markup (`.swen`) or equivalent structured UI data.
-- The compositor parses this into an app-owned subtree with stable node `id`s.
-- The subtree is inserted into the global scene (workspace/window container, etc).
-- The scene becomes **dirty** → update IR for affected nodes and re-schedule only the impacted **dirty tiles**, then swap the current frame snapshot.
-- (Bootstrap fallback) if using Pathfinder directly, dirtiness may temporarily trigger a coarse rebuild of a `PFScene`/proxy until incremental tile scheduling fully replaces that path.
+```
+root {
+    system {
+        app {
+            id notes
+            size (320, 200)
+            nodes [ text { id title body "Notes" } ]
+        }
+    }
+    desktop {
+        size ($screen_width, $screen_height)
+        background (50, 50, 50, 255)
+    }
+}
+```
 
-### 3) Events → app → patch ops (reactive updates)
-- Input is hit-tested/routed to a target node `id` and its owning app.
-- The compositor forwards the event to the app (IPC).
-- The app updates its state and emits **patch ops** (high-level scene tree mutations, not draw calls), e.g.:
-  - set properties: `SetText`, `SetBackground`, `SetPosition`, `SetSize`, `SetTransform`
-  - edit structure: `InsertChild`, `RemoveNode`, `ReplaceChildren`
-- The compositor applies patch ops to the retained subtree (with validation/sandboxing), marks dirty, then lowers the updated scene tree into **render IR** and re-schedules only the impacted **dirty tiles** (with a Pathfinder rebuild as an optional bootstrap fallback).
+An id is a text or a whole number: `id 17` is found faster than `id title`, and is a
+different id from `id "17"`.
 
-### 4) Render IR (compositor-internal)
-The compositor lowers the retained scene tree (updated via patch ops) into a **render IR** (render-command IR, e.g. `Instruction[]`). This IR is distinct from patch ops: patch ops are app-facing high-level operations that modify the scene tree, while render IR is a compositor-internal low-level representation designed for **incremental, tile-based rendering**:
-- **Binning**: flatten geometry as needed, assign work to tiles (fixed tile size).
-- **Sorting/merging**: sort tile records so each tile is a contiguous slice; merge per-tile work.
-- **Classification**: skip empty tiles; fast-path solid tiles; compute coverage only for edge tiles.
-- **Caching**: cache tessellation/text runs/tiles across frames keyed by stable ids + paint/clip keys.
-- **GPU-friendly output**: pack coverage into compact batches (e.g. sparse strips/quads) and render with bounded GPU buffers (flush in chunks on overflow).
+| Property | On | Value |
+| --- | --- | --- |
+| `id` | all | a name or string, unique within its app |
+| `position` | all | `(x, y)` from the parent |
+| `opacity` | all | 0 to 1, for the node and its children together |
+| `z` | all | order among siblings; ties keep document order |
+| `visible`, `hittest` | all | `true` or `false`; an app itself is always hit |
+| `events` | all | `(press, move, scroll, keys)`, any of them; `keys` counts on an app itself |
+| `size` | `rect`, `container` | `(width, height)`; required on `rect` |
+| `clip` | `rect`, `container` | cut children to this node; always on for apps |
+| `background`, `radius` | `rect` | `(r, g, b, a)` from 0 to 255; a number |
+| `matrix` | `transform` | `(a, b, c, d, e, f)` |
+| `body`, `color`, `text_size` | `text` | string; `(r, g, b, a)`; a number |
+| `nodes` | all but `text` | `[ children ]` |
 
-### 5) GPU submission (OpenGL, hybrid model)
-In the hybrid model (inspired by Vello), Swen treats the GPU as a **fine raster + blend engine** and submits work in **tile batches**:
-- The CPU produces `TileWork[]` (one record per merged tile/strip) and `Segments[]` (packed, tile-clipped line segments), plus small paint/clip tables.
-- Upload these as SSBOs (OpenGL 4.3+), in **bounded** fixed-size buffers. If a frame doesn't fit, **flush a draw/dispatch**, reset write offsets, and continue with the remaining tiles.
-- **Compute path (preferred when available)**: `glDispatchCompute` over tiles/strips; compute shader writes coverage/color into an output `image2D`, followed by a memory barrier.
-- **Raster path (fallback)**: `glDraw*Instanced` of quads (one per tile/strip); fragment shader computes coverage for pixels in that tile/strip by reading the tile's segment slice from SSBOs.
-- Tiles are typically classified (especially for clips): **interior** (fast-path draw), **exterior** (skip), **edge** (mask/coverage + composite).
-- Present by rendering the output to the window (or rendering directly to the default framebuffer) and swapping buffers.
+`desktop` and `app` take what `rect` takes. `//` starts a comment.
 
-## Proposed Benefits
+`$screen_width` and `$screen_height` stand for the size of the window in `size`,
+`position`, `radius`, `matrix` and `text_size`. They follow it when it is resized,
+until a patch sets that value; the rest of the scene stays as it is.
 
-All benefits are hypothetical until proven, but are based on well-tested and modern UI paradigms. 
+[contract.md](./contract.md) describes the full app contract Swen is working
+towards.
 
-### Performance
+## License
 
-- Render-on-change instead of render-on-frame. 
-- Global batching & caching.
-- Avoid redundant GPU state changes.
-- Better rendering consistency across DPIs and resolutions.
-
-### Customization
-
-- Programmable window management.
-- Native theming.
-- Inspectors, debuggers, and live editors can operate directly on the scene tree.
-
-### Backwards Compatibility
-
-- Legacy apps still run normally.
-- Incremental usage (write UI around a wayland surface).
-- Pipeline is not dependent on backend and can evolve independently of Swen.
-- Porting apps does not require bundling a graphics runtime or framework.
+GPLv2, see [LICENSE](./LICENSE).

@@ -1,0 +1,93 @@
+import Scene, Kind, NONE, DESKTOP from "../scene.doxa"
+
+public function run() {
+    var s is Scene.new()
+    const root is s.create(.Container, DESKTOP)
+    const a is s.create(.Rect, DESKTOP)
+    const b is s.create(.Rect, DESKTOP)
+    const c is s.create(.Rect, DESKTOP)
+    @assert(s.insert(root, a, -1), "append")
+    @assert(s.insert(root, b, 0), "insert first")
+    @assert(s.insert(root, c, 1), "insert middle")
+    @assert(s.first[root] == b, "b first")
+    @assert(s.next[b] == c and s.next[c] == a and s.next[a] == NONE, "forward links")
+    @assert(s.last(root) == a and s.prev[a] == c and s.prev[c] == b, "backward links")
+    @assert(not s.insert(a, root, -1), "cycle refused")
+    @assert(not s.insert(a, a, -1), "self insert refused")
+    @assert(s.parent[a] == root, "a refused insert changes nothing")
+
+    s.setId(a, "alpha")
+    s.setBody(a, "hello")
+    @assert(s.find(DESKTOP, "alpha") == a, "found by id")
+    @assert(s.find(1, "alpha") == NONE, "ids are scoped to their owner")
+    @assert(s.body(a) == "hello", "body")
+
+    # removal frees the subtree, and old handles stop resolving
+    @assert(s.insert(c, a, -1), "move a under c")
+    const old is s.handle(a)
+    @assert(s.resolve(old) == a, "handle resolves")
+    s.remove(c)
+    @assert(s.count() == 2, "c and a removed")
+    @assert(s.resolve(old) == NONE, "stale handle")
+    const again is s.create(.Text, 1)
+    const again2 is s.create(.Text, 1)
+    @assert(s.slots() == 4, "slots are recycled")
+    @assert(s.resolve(old) == NONE, "stale after reuse")
+    @assert(s.body(again) == "" and s.id(again2) == "", "reused slots start empty")
+
+    # equal values are not changes
+    s.settle()
+    s.setPosition(b, 0.0, 0.0)
+    s.setBody(again, "")
+    @assert(not s.dirty, "no-op sets leave the scene clean")
+    s.setPosition(b, 1.0, 0.0)
+    @assert(s.dirty and s.touched[b], "a change marks the node")
+
+    # text survives compaction, and the pool stays at its working size
+    for i while i < 20 do i += 1 {
+        const n is s.create(.Text, DESKTOP)
+        s.setBody(n, "node {n}")
+    }
+    for i while i < 5000 do i += 1 {
+        s.setBody(again, "a much longer changing body number {i}")
+    }
+    @assert(s.body(again) == "a much longer changing body number 4999", "last write wins")
+    for n while n < s.slots() do n += 1 {
+        if n > 3 then {
+            @assert(s.body(n) == "node {n}", "neighbour text intact")
+        }
+    }
+    @assert(s.textCapacity() < 2048, "text pool bounded")
+}
+
+# The index must agree with a plain scan through any mix of adding, renaming,
+# clearing and removing, across several owners and growths.
+public function idIndex(steps :: int) {
+    var s is Scene.new()
+    var seed is 7
+    for step while step < steps do step += 1 {
+        seed is (seed * 1103515245 + 12345) % 2147483648
+        const roll is seed // 65536
+        const owner is roll % 3
+        const id is "n{roll // 3 % 150}"
+        const held is s.find(owner, id)
+        var scan is NONE
+        for n while n < s.slots() do n += 1 {
+            if s.kind[n] != .Free and s.owner[n] == owner and s.id(n) == id then scan is n
+        }
+        @assert(held == scan, "step {step}: index says {held}, scan says {scan}")
+        if held == NONE then {
+            const n is s.create(.Rect, owner)
+            s.setId(n, id)
+        } else if roll % 5 == 0 then {
+            s.setId(held, "")
+        } else if roll % 5 == 1 then {
+            const other is "m{step}"
+            s.setId(held, other)
+            @assert(s.find(owner, other) == held, "renamed")
+        } else if roll % 5 < 4 then {
+            s.remove(held)
+        }
+    }
+    @assert(s.find(0, "never") == NONE, "missing id")
+}

@@ -1,0 +1,318 @@
+module markup from "../markup.doxa"
+module patch from "../patch.doxa"
+module protocol from "../protocol.doxa"
+module wire from "../wire.zig"
+import Scene, NONE, GUEST, APP_NODES, APP_TEXT from "../scene.doxa"
+
+const SOURCE is "root \{
+    system \{
+        app \{ id one size (100, 100) nodes [ text \{ id label body \"old\" \} container \{ id list nodes [ rect \{ id a size (1, 1) \} rect \{ id b size (1, 1) \} ] \} ] \}
+        app \{ id two size (100, 100) nodes [ text \{ id secret body \"safe\" \} ] \}
+    \}
+    desktop \{ size (100, 100) \}
+\}"
+
+function childIds(^s :: Scene, node :: int) returns string {
+    var out is ""
+    var c is s.first[node]
+    while c != NONE {
+        @push(out, s.id(c) + " ")
+        c is s.next[c]
+    }
+    return out
+}
+
+function rejects(^s :: Scene, p :: patch.Patch, why :: string) {
+    const before is s.count()
+    const errors is patch.apply(^s, 1, [p])
+    @assert(@length(errors) == 1, "not rejected: {why}")
+    @assert(@find(errors[0], why) >= 0, "wanted {why}, got {errors[0]}")
+    @assert(s.count() == before, "a rejected op left nodes behind: {why}")
+}
+
+function guest(^s :: Scene, root :: int, owner :: int) {
+    const error is markup.loadApp(^s, owner, root, "app \{ id a size (9, 9) nodes [ text \{ id t body \"abc\" \} container \{ id c \} ] \}")
+    @assert(error == "", error)
+}
+
+function boxes(count :: int) returns string {
+    var out is ""
+    for i while i < count do i += 1 {
+        @push(out, "rect \{ size (1, 1) \} ")
+    }
+    return out
+}
+
+# What an app has is counted to the last node and byte, wherever it changes.
+function expectUsage(^s :: Scene, owner :: int, what :: string) {
+    var nodes is 0
+    var bytes is 0
+    for n while n < s.slots() do n += 1 {
+        if s.kind[n] != .Free and s.owner[n] == owner then {
+            nodes += 1
+            bytes += @length(s.body(n)) + @length(s.id(n))
+        }
+    }
+    @assert(s.nodesOf(owner) == nodes and s.textOf(owner) == bytes, "{what}: counted {s.nodesOf(owner)} and {s.textOf(owner)}, has {nodes} and {bytes}")
+}
+
+function tell(^s :: Scene, owner :: int, p :: patch.Patch, wanted :: string) {
+    const before is s.nodesOf(owner)
+    const errors is patch.apply(^s, owner, [p])
+    if wanted == "" then { @assert(@length(errors) == 0, "refused: {errors}") }
+    else {
+        @assert(@length(errors) == 1 and @find(errors[0], wanted) >= 0, "wanted {wanted}, got {errors}")
+        @assert(s.nodesOf(owner) == before, "a refused op left nodes: {wanted}")
+    }
+    expectUsage(^s, owner, "after {wanted}")
+}
+
+# A batch does the same as a message as it does applied directly: the same nodes,
+# the same complaints.
+public function sent() {
+    var direct is Scene.new()
+    var through is Scene.new()
+    const page is "root \{ system \{ app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"a\" \} rect \{ id r size (1, 1) \} transform \{ id 4 \} container \{ id 5 nodes [ rect \{ id 6 size (1, 1) \} rect \{ id 7 size (1, 1) \} ] \} ] \} \} desktop \{ size (9, 9) \} \}"
+    const one is markup.load(^direct, page, 9, 9)
+    const two is markup.load(^through, page, 9, 9)
+    @assert(one.error == "" and two.error == "", one.error)
+    const batch is [
+        patch.byNumber(2, patch.setText("", "b\"\\ é")), patch.setBackground("r", 4294967295), patch.byNumber(2, patch.setForeground("", 77)),
+        patch.setPosition("r", 1.5, -2.25), patch.setSize("r", 3.0, 4.0), patch.byNumber(4, patch.setTransform("", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+        patch.byNumber(7, patch.setVisibility("", false)), patch.setProperty("r", "radius", "2"), patch.byNumber(5, patch.insertChild("", 0, "rect \{ id 8 size (1, 1) \}")),
+        patch.byNumber(6, patch.removeNode("")), patch.byNumber(99, patch.setText("", "x")), patch.setBackground("gone", 1), patch.setSize("r", -1.0, 1.0),
+        patch.setProperty("r", "nonsense", "2"), patch.byNumber(4, patch.replaceChildren("", "text \{ id t body \"in\" \}")),
+    ]
+    const wrong is patch.apply(^direct, 1, batch)
+    @assert(wire.compose(), "compose")
+    for i while i < @length(batch) do i += 1 {
+        protocol.add(batch[i])
+    }
+    @assert(wire.reread(), "reread")
+    const wrong2 is protocol.applyBatch(^through, 1)
+    @assert(wire.takenWhole() and @length(wrong) == 4 and "{wrong}" == "{wrong2}", "{wrong} but {wrong2}")
+    expectAlike(^direct, ^through, "patches")
+
+    # Colors by number take a way of their own through a message. It refuses the
+    # same: a text, a box, a node that is gone, and one of another app.
+    const colors is [
+        patch.byNumber(2, patch.setBackground("", 5)), patch.byNumber(8, patch.setForeground("", 5)), patch.byNumber(99, patch.setBackground("", 5)),
+        patch.byNumber(1, patch.setBackground("", 6)), patch.byNumber(8, patch.setBackground("", 0)), patch.byNumber(8, patch.setBackground("", 4294967295)),
+        patch.byNumber(2, patch.setForeground("", 4294967295)), patch.byNumber(4, patch.setBackground("", 1)), patch.byNumber(5, patch.setForeground("", 1)),
+    ]
+    each owner in [1, 2] {
+        const said is patch.apply(^direct, owner, colors)
+        wire.compose()
+        for i while i < @length(colors) do i += 1 {
+            protocol.add(colors[i])
+        }
+        wire.reread()
+        const said2 is protocol.applyBatch(^through, owner)
+        @assert(@length(said) == (if owner == 1 then 5 else 9) and "{said}" == "{said2}", "colors of {owner}: {said} but {said2}")
+        expectAlike(^direct, ^through, "colors")
+    }
+    @assert(through.color[through.findNumber(1, 8)] == 4294967295, "the last color stays")
+
+    # The short ways of writing an op say the same as the patches.
+    const again is [
+        patch.byNumber(2, patch.setText("", "c")), patch.byNumber(8, patch.setBackground("", 4000000000)), patch.byNumber(2, patch.setForeground("", 78)),
+        patch.byNumber(8, patch.setPosition("", 7.5, 8.0)), patch.byNumber(8, patch.setSize("", 2.0, 5.0)), patch.byNumber(7, patch.setVisibility("", true)),
+        patch.byNumber(8, patch.setProperty("", "z", "3")), patch.byNumber(5, patch.insertChild("", 1, "rect \{ id 9 size (1, 1) \}")), patch.byNumber(7, patch.removeNode("")),
+        patch.byNumber(4, patch.replaceChildren("", "rect \{ id 10 size (1, 1) \}")),
+    ]
+    @assert(@length(patch.apply(^direct, 1, again)) == 0, "again")
+    wire.compose()
+    protocol.setText(2, "c")
+    protocol.setBackground(8, 4000000000)
+    protocol.setForeground(2, 78)
+    protocol.setPosition(8, 7.5, 8.0)
+    protocol.setSize(8, 2.0, 5.0)
+    protocol.setVisibility(7, true)
+    protocol.setProperty(8, "z", "3")
+    protocol.insertChild(5, 1, "rect \{ id 9 size (1, 1) \}")
+    protocol.removeNode(7)
+    protocol.replaceChildren(4, "rect \{ id 10 size (1, 1) \}")
+    wire.reread()
+    const wrong3 is protocol.applyBatch(^through, 1)
+    @assert(@length(wrong3) == 0 and wire.takenWhole(), "short: {wrong3}")
+    expectAlike(^direct, ^through, "short")
+}
+
+function expectAlike(^a :: Scene, ^b :: Scene, what :: string) {
+    @assert(a.slots() == b.slots() and a.count() == b.count(), "{what}: other nodes")
+    for n while n < a.slots() do n += 1 {
+        if a.kind[n] != .Free then {
+            const tree is a.parent[n] == b.parent[n] and a.next[n] == b.next[n] and a.label(n) == b.label(n) and a.kind[n] == b.kind[n]
+            const place is a.x[n] == b.x[n] and a.y[n] == b.y[n] and a.w[n] == b.w[n] and a.h[n] == b.h[n] and a.z[n] == b.z[n]
+            const look is a.color[n] == b.color[n] and a.detail[n] == b.detail[n] and a.visible[n] == b.visible[n]
+            @assert(tree and place and look and a.body(n) == b.body(n), "{what}: node {n} differs")
+            for k while k < 6 do k += 1 {
+                @assert(a.matrixAt(n, k) == b.matrixAt(n, k), "{what}: matrix of {n}")
+            }
+        }
+    }
+}
+
+# Numbers name nodes as texts do, apart from them, through every way a node can go.
+public function numbered() {
+    var s is Scene.new()
+    const doc is markup.load(^s, "root \{
+        system \{
+            app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"a\" \} text \{ id \"2\" body \"b\" \} container \{ id 0 nodes [ rect \{ id 7 size (1, 1) \} ] \} ] \}
+            app \{ id 1 size (9, 9) nodes [ text \{ id 2 body \"theirs\" \} ] \}
+        \} desktop \{ size (9, 9) \} \}", 9, 9)
+    @assert(doc.error == "", doc.error)
+    var wrong is patch.apply(^s, 1, [patch.byNumber(2, patch.setText("", "number")), patch.setText("2", "text")])
+    @assert(@length(wrong) == 0, "{wrong}")
+    @assert(s.body(s.findNumber(1, 2)) == "number" and s.body(s.find(1, "2")) == "text", "a number is not its text")
+    @assert(s.body(s.findNumber(2, 2)) == "theirs", "numbers are apart for each owner")
+    wrong is patch.apply(^s, 1, [patch.byNumber(99, patch.setText("", "x")), patch.byNumber(1, patch.insertChild("", 0, "rect \{ id 7 size (1, 1) \}"))])
+    @assert(@length(wrong) == 2, "both refused: {wrong}")
+    @assert(wrong[0] == "op 0 on 99: no such node" and @find(wrong[1], "id 7 is already used") > 0, "{wrong}")
+
+    # Children put back after a bad replacement have their numbers again.
+    wrong is patch.apply(^s, 1, [patch.byNumber(0, patch.replaceChildren("", "rect \{ id 7 size (1, 1) \} oops"))])
+    @assert(@length(wrong) == 1 and s.findNumber(1, 7) != NONE, "put back: {wrong}")
+    wrong is patch.apply(^s, 1, [patch.byNumber(0, patch.replaceChildren("", "rect \{ id 7 size (2, 2) \}"))])
+    @assert(@length(wrong) == 0 and s.w[s.findNumber(1, 7)] == 2.0, "replaced: {wrong}")
+
+    # From number to text and back, and gone with the node.
+    wrong is patch.apply(^s, 1, [patch.byNumber(7, patch.setProperty("", "id", "seven"))])
+    @assert(@length(wrong) == 0 and s.findNumber(1, 7) == NONE and s.find(1, "seven") != NONE, "to text: {wrong}")
+    wrong is patch.apply(^s, 1, [patch.setProperty("seven", "id", "2147483647")])
+    @assert(@length(wrong) == 0 and s.find(1, "seven") == NONE and s.findNumber(1, 2147483647) != NONE, "to a number: {wrong}")
+    each bad in ["2147483648", "1.5", "-1", "99999999999999999999999"] {
+        @assert(@length(patch.apply(^s, 1, [patch.byNumber(2, patch.setProperty("", "id", bad))])) == 1, "taken as an id: {bad}")
+    }
+    var other is Scene.new()
+    s.moveTo(^other, doc.root)
+    @assert(other.body(other.findNumber(1, 2)) == "number" and s.findNumber(1, 2) == NONE, "moved")
+    other.remove(other.findNumber(1, 0))
+    @assert(other.findNumber(1, 2147483647) == NONE, "removed")
+
+    # Many at once, in and out, while the index grows.
+    var many is Scene.new()
+    var slots :: int[] is []
+    for i while i < 5000 do i += 1 {
+        const n is many.create(.Rect, 1 + i % 3)
+        many.setNumber(n, i * 1048576 % 2147483647)
+        @push(slots, n)
+    }
+    for i while i < 5000 do i += 2 {
+        many.remove(slots[i])
+    }
+    for i while i < 5000 do i += 1 {
+        const wanted is if i % 2 == 0 then NONE else slots[i]
+        @assert(many.findNumber(1 + i % 3, i * 1048576 % 2147483647) == wanted, "number {i}")
+    }
+}
+
+public function limits() {
+    const one is GUEST
+    const two is GUEST + 1
+    var s is Scene.new()
+    const doc is markup.load(^s, SOURCE, 100, 100)
+    guest(^s, doc.root, one)
+    guest(^s, doc.root, two)
+    expectUsage(^s, one, "opened")
+
+    # Exactly the limit fits, and not one more.
+    tell(^s, one, patch.insertChild("c", 0, boxes(APP_NODES - 3)), "")
+    @assert(s.nodesOf(one) == APP_NODES, "full: {s.nodesOf(one)}")
+    tell(^s, one, patch.insertChild("a", 0, boxes(1)), "too many nodes")
+    tell(^s, two, patch.insertChild("a", 0, boxes(1)), "")
+    # All of it can be replaced by as much, but not by more.
+    tell(^s, one, patch.replaceChildren("c", boxes(APP_NODES - 2)), "too many nodes")
+    tell(^s, one, patch.replaceChildren("c", boxes(APP_NODES - 3)), "")
+    tell(^s, one, patch.removeNode("t"), "")
+    tell(^s, one, patch.insertChild("a", 0, "text \{ id t body \"abc\" \}"), "")
+    tell(^s, one, patch.replaceChildren("c", ""), "")
+
+    # Text, however it is set.
+    var large is "0123456789abcdef"
+    while @length(large) < APP_TEXT {
+        large is large + large
+    }
+    const rest is APP_TEXT - s.textOf(one) + 3
+    tell(^s, one, patch.setText("t", @slice(large, 0, rest)), "")
+    @assert(s.textOf(one) == APP_TEXT, "full of text: {s.textOf(one)}")
+    tell(^s, one, patch.insertChild("a", 0, "text \{ body \"x\" \}"), "too much text")
+    tell(^s, one, patch.setProperty("c", "id", "cc"), "too much text")
+    tell(^s, one, patch.setText("t", @slice(large, 0, rest) + "x"), "too much text")
+    tell(^s, one, patch.setProperty("t", "body", "\"\""), "")
+    tell(^s, one, patch.setProperty("c", "id", "cc"), "")
+
+    # The counts go along to another scene, and nothing stays behind.
+    var other is Scene.new()
+    const nodes is s.nodesOf(one)
+    const bytes is s.textOf(one)
+    const root is s.moveTo(^other, doc.root)
+    expectUsage(^other, one, "moved")
+    expectUsage(^other, two, "moved")
+    @assert(other.nodesOf(one) == nodes and other.textOf(one) == bytes, "moved: {other.nodesOf(one)} and {other.textOf(one)}")
+    @assert(s.nodesOf(one) == 0 and s.textOf(one) == 0, "left behind")
+
+    # All apps together, and the user's own file apart from them.
+    var full is Scene.new()
+    const desk is full.create(.Container, 0)
+    for i while i < 10 do i += 1 {
+        guest(^full, desk, GUEST + i)
+        tell(^full, GUEST + i, patch.insertChild("c", 0, boxes(APP_NODES - 3)), "")
+    }
+    const error is markup.loadApp(^full, GUEST + 10, desk, "app \{ id a size (9, 9) \}")
+    @assert(@find(error, "together") > 0 and full.nodesOf(GUEST + 10) == 0, error)
+    const mine is markup.loadNodes(^full, 1, desk, -1, boxes(APP_NODES + 5))
+    @assert(mine == "", mine)
+    full.remove(full.parent[full.find(GUEST + 3, "c")])
+    guest(^full, desk, GUEST + 10)
+    expectUsage(^full, GUEST + 10, "after room was made")
+}
+
+public function run() {
+    var s is Scene.new()
+    const doc is markup.load(^s, SOURCE, 100, 100)
+    @assert(doc.error == "", doc.error)
+
+    # a batch applies in order, skipping what is invalid
+    const errors is patch.apply(^s, 1, [
+        patch.setText("label", "first"),
+        patch.setText("missing", "x"),
+        patch.setText("label", "new"),
+        patch.setPosition("label", 3.0, 4.0),
+        patch.setProperty("label", "opacity", "0.25"),
+        patch.setVisibility("list", false),
+    ])
+    @assert(@length(errors) == 1, "{errors}")
+    @assert(errors[0] == "op 1 on 'missing': no such node", errors[0])
+    const label is s.find(1, "label")
+    @assert(s.body(label) == "new" and s.x[label] == 3.0 and s.opacity[label] == 0.25, "ops applied")
+    @assert(not s.visible[s.find(1, "list")], "hidden")
+
+    # apps cannot reach each other
+    rejects(^s, patch.setText("secret", "stolen"), "no such node")
+    rejects(^s, patch.removeNode("two"), "no such node")
+    @assert(s.body(s.find(2, "secret")) == "safe", "untouched")
+
+    # structure
+    const list is s.find(1, "list")
+    @assert(@length(patch.apply(^s, 1, [patch.insertChild("list", 1, "rect \{ id c size (1, 1) \} rect \{ id d size (1, 1) \}")])) == 0, "insert")
+    @assert(childIds(^s, list) == "a c d b ", childIds(^s, list))
+    @assert(@length(patch.apply(^s, 1, [patch.removeNode("c")])) == 0, "remove")
+    @assert(childIds(^s, list) == "a d b ", childIds(^s, list))
+    @assert(@length(patch.apply(^s, 1, [patch.replaceChildren("list", "rect \{ id b size (2, 2) \}")])) == 0, "replace may reuse ids")
+    @assert(childIds(^s, list) == "b " and s.w[s.find(1, "b")] == 2.0, "replaced")
+
+    # invalid ops change nothing
+    rejects(^s, patch.replaceChildren("list", "rect \{ id x size (2, 2) \} oops"), "unknown node 'oops'")
+    @assert(childIds(^s, list) == "b " and s.find(1, "b") != NONE, "children restored")
+    rejects(^s, patch.insertChild("list", 0, "rect \{ id label size (2, 2) \}"), "already used")
+    rejects(^s, patch.insertChild("label", 0, "rect \{ size (2, 2) \}"), "no children")
+    rejects(^s, patch.removeNode("one"), "own root")
+    rejects(^s, patch.setSize("b", -1.0, 1.0), "negative")
+    rejects(^s, patch.setPosition("b", 1.0 / 0.0, 1.0), "out of range")
+    rejects(^s, patch.setText("b", "x"), "not a text node")
+    rejects(^s, patch.setBackground("b", -1), "not a color")
+    rejects(^s, patch.setTransform("b", [1.0]), "not a transform")
+    rejects(^s, patch.setProperty("b", "nonsense", "1"), "unknown property")
+    rejects(^s, patch.setProperty("b", "z", "1 2"), "unexpected text")
+}

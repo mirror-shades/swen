@@ -1,0 +1,325 @@
+# A launcher: type a part of a program's name, press enter, and it starts. An app
+# like any other; it links no graphics library.
+#
+#   swen run --launcher bin/swen-launcher     control+alt+space opens it
+#   swen-launcher --list FILE                 offers the lines of a file instead,
+#                                             and prints the one that was chosen
+
+module protocol from "./protocol.doxa"
+module wire from "./wire.zig"
+import file, io, process from @std()
+
+const SWEN is 0
+const ROWS is 15
+const ROW_HEIGHT is 28.0
+const TOP is 48.0
+
+# The ids of its nodes. The rows' texts come after LINES.
+const QUERY is 1
+const COUNT is 2
+const BAR is 3
+const LINES is 10
+
+function looks() returns string {
+    const height is TOP + @float(ROWS) * ROW_HEIGHT + 8.0
+    var rows is ""
+    for i while i < ROWS do i += 1 {
+        const y is TOP + @float(i) * ROW_HEIGHT + 4.0
+        @push(rows, "text \{ id {LINES + i} position (18, {y}) text_size 15 color (215, 220, 230, 255) \} ")
+    }
+    return "app \{ id launcher size (640, {height}) background (30, 34, 46, 255) radius 8 events (press, scroll, keys) nodes [
+        text \{ id {QUERY} position (18, 14) text_size 17 color (255, 255, 255, 255) body \"_\" \}
+        text \{ id {COUNT} position (560, 16) text_size 13 color (130, 140, 160, 255) \}
+        rect \{ id {BAR} position (8, {TOP}) size (624, {ROW_HEIGHT}) radius 5 background (58, 84, 140, 255) \}
+        {rows}
+    ] \}"
+}
+
+# The names on offer. All are in one run of bytes, a second time in small letters
+# to look through: thousands of strings would cost more than the search.
+struct Names {
+    text :: string,
+    small :: byte[],
+    # Where each name begins, and at last where the next would.
+    starts :: int[],
+    # Which of them match, as far as `count` goes.
+    matches :: int[],
+    public count :: int,
+
+    # From lines of text.
+    public function new(source :: string) returns Names {
+        var small :: byte[] is []
+        var starts :: int[] is [0]
+        var matches :: int[] is []
+        each b at i in @unpack(source) {
+            const n is @int(b)
+            @push(small, if n >= 0x41 and n <= 0x5a then @byte(n + 32) else b)
+            if n == 10 then {
+                @push(starts, i + 1)
+                @push(matches, 0)
+            }
+        }
+        return $Names { text is source, small is small, starts is starts, matches is matches, count is 0 }
+    }
+
+    public method total() returns int {
+        return @length(this.matches)
+    }
+
+    public method picked(i :: int) returns int {
+        return this.matches[i]
+    }
+
+    public method name(n :: int) returns string {
+        return @slice(this.text, this.starts[n], this.starts[n + 1] - this.starts[n] - 1)
+    }
+
+    # Keeps the names that have every word of the query in them somewhere.
+    public method search(query :: byte[]) {
+        var words :: byte[] is []
+        var ends :: int[] is []
+        each b at i in query {
+            const n is @int(b)
+            if n != 32 then @push(words, if n >= 0x41 and n <= 0x5a then @byte(n + 32) else b)
+            const last is i == @length(query) - 1
+            const before is if @length(ends) == 0 then 0 else ends[@length(ends) - 1]
+            if (n == 32 or last) and @length(words) > before then @push(ends, @length(words))
+        }
+        this.count is 0
+        for n while n < this.total() do n += 1 {
+            var good is true
+            var start_ is 0
+            each end in ends {
+                if good then good is this.has(n, words, start_, end)
+                start_ is end
+            }
+            if good then {
+                this.matches[this.count] is n
+                this.count += 1
+            }
+        }
+    }
+
+    method has(n :: int, words :: byte[], start_ :: int, end :: int) returns tetra {
+        const size is end - start_
+        const stop is this.starts[n + 1] - 1 - size
+        for i is this.starts[n] while i <= stop do i += 1 {
+            if this.small[i] == words[start_] then {
+                var k is 1
+                while k < size {
+                    if this.small[i + k] != words[start_ + k] then break
+                    k += 1
+                }
+                if k == size then return true
+            }
+        }
+        return false
+    }
+}
+
+function lines(path :: string) returns string {
+    const source is file.read(path)
+    source as string then {
+        return if source == "" or @slice(source, @length(source) - 1, 1) == "\n" then source else source + "\n"
+    } else {
+        io.eprintln("launcher: cannot read {path}")
+        @exit(1)
+    }
+    return ""
+}
+
+# What is in the folders of PATH, sorted, each name once, as lines.
+function programs() returns string {
+    var found :: string[] is []
+    const path is process.getenv("PATH")
+    path as string then {
+        var rest is path + ":"
+        while rest != "" {
+            const end is @find(rest, ":")
+            const names is file.list(@slice(rest, 0, end))
+            names as string[] then {
+                each name in names {
+                    if @find(name, "\n") < 0 then @push(found, name)
+                }
+            } else {}
+            rest is @slice(rest, end + 1, @length(rest) - end - 1)
+        }
+    } else {}
+    sort(^found)
+    var out is ""
+    each name at i in found {
+        var again is false
+        if i > 0 then again is found[i - 1] == name
+        if not again then @push(out, name + "\n")
+    }
+    return out
+}
+
+# Shell sort: a few thousand names, once.
+function sort(^names :: string[]) {
+    var gap is @length(names) // 2
+    while gap > 0 {
+        for i is gap while i < @length(names) do i += 1 {
+            const name is names[i]
+            var k is i
+            while k >= gap {
+                if names[k - gap] <= name then break
+                names[k] is names[k - gap]
+                k -= gap
+            }
+            names[k] is name
+        }
+        gap is gap // 2
+    }
+}
+
+function clamp(v :: int, low :: int, high :: int) returns int {
+    if v > high then return if high < low then low else high
+    return if v < low then low else v
+}
+
+# Takes the last character away, which may be several bytes.
+function shorten(^query :: byte[]) {
+    while @length(query) > 0 {
+        const last is @int(query[@length(query) - 1])
+        @pop(query)
+        if last < 0x80 or last >= 0xc0 then return
+    }
+}
+
+function main() {
+    const args is process.args()
+    var list is ""
+    var here is false
+    if @length(args) == 3 then here is args[1] == "--list"
+    if here then list is lines(args[2])
+    else if @length(args) != 1 then {
+        io.eprintln("usage: swen-launcher [--list FILE]")
+        @exit(2)
+    }
+    if not wire.join() then {
+        io.eprintln("launcher: Swen is not running")
+        @exit(1)
+    }
+    # The window first, so that it is there while the names are being read.
+    wire.begin(SWEN, protocol.HELLO)
+    wire.putInt(protocol.VERSION)
+    wire.putText("launcher")
+    wire.finish()
+    wire.begin(SWEN, protocol.OPEN)
+    wire.putText(looks())
+    wire.finish()
+    var names is Names.new(if here then list else programs())
+
+    var query :: byte[] is []
+    var chosen is 0
+    var top is 0
+    var number is 0
+    # What each row shows, as the number of its name, or -1.
+    var shown :: int[] is []
+    for i while i < ROWS do i += 1 {
+        @push(shown, -1)
+    }
+    var barred is 0
+    # What the next batch must bring up to date: the search, and the picture.
+    var searched is false
+    var drawn is false
+
+    do {
+        const kind is wire.receive(SWEN)
+        if kind < 0 then return
+        if kind == protocol.REJECTED then {
+            const batch is wire.takeInt()
+            io.eprintln("launcher: batch {batch} rejected: {wire.takeText()}")
+        }
+        if kind == protocol.EVENT then {
+            var go is false
+            const which is wire.takeInt()
+            if wire.takeInt() < 0 then wire.takeText()
+            if which == protocol.TYPED then {
+                each b in @unpack(wire.takeText()) {
+                    if @length(query) < 200 then @push(query, b)
+                }
+                searched is false
+            } else if which == protocol.FOCUSED then {
+                if wire.takeInt() == 0 then return
+            } else if which == protocol.PRESSED then {
+                wire.takeFloat()
+                const row is @int((wire.takeFloat() - TOP) / ROW_HEIGHT)
+                if row >= 0 and row < ROWS and top + row < names.count then {
+                    chosen is top + row
+                    go is true
+                }
+            } else if which == protocol.SCROLLED then {
+                wire.takeFloat()
+                wire.takeFloat()
+                wire.takeFloat()
+                chosen is clamp(chosen + @int(wire.takeFloat() * 3.0), 0, names.count - 1)
+                drawn is false
+            } else if which == protocol.KEY then {
+                wire.takeInt()
+                const symbol is wire.takeInt()
+                wire.takeInt()
+                if wire.takeInt() > 0 then {
+                    drawn is false
+                    if symbol == protocol.ESCAPE then return
+                    if symbol == protocol.ENTER then go is true
+                    if symbol == protocol.BACKSPACE then {
+                        shorten(^query)
+                        searched is false
+                    }
+                    var by is 0
+                    if symbol == protocol.DOWN then by is 1
+                    if symbol == protocol.UP then by is -1
+                    if symbol == protocol.PAGE_DOWN then by is ROWS
+                    if symbol == protocol.PAGE_UP then by is -ROWS
+                    if by != 0 then chosen is clamp(chosen + by, 0, names.count - 1)
+                }
+            }
+            if go then {
+                # What was typed in the same moment counts too.
+                if not searched then names.search(query)
+                if not searched then chosen is clamp(chosen, 0, names.count - 1)
+                if names.count == 0 then return
+                const name is names.name(names.picked(chosen))
+                if here then @print("{name}\n")
+                else wire.start(name)
+                return
+            }
+        }
+
+        # Everything that has arrived goes into one batch.
+        if kind == 0 and not (searched and drawn) then {
+            if not searched then {
+                names.search(query)
+                chosen is 0
+            }
+            top is clamp(top, chosen - ROWS + 1, chosen)
+            number += 1
+            protocol.startBatch(SWEN, number)
+            if not searched then {
+                protocol.setText(QUERY, @pack(query) + "_")
+                protocol.setText(COUNT, "{names.count}/{names.total()}")
+            }
+            for i while i < ROWS do i += 1 {
+                const n is if top + i < names.count then names.picked(top + i) else -1
+                if n != shown[i] then {
+                    protocol.setText(LINES + i, if n < 0 then "" else names.name(n))
+                    shown[i] is n
+                }
+            }
+            const bar is if names.count == 0 then -1 else chosen - top
+            if bar != barred then {
+                if bar >= 0 then protocol.setPosition(BAR, 8.0, TOP + @float(bar) * ROW_HEIGHT)
+                if (bar < 0) != (barred < 0) then protocol.setVisibility(BAR, bar >= 0)
+                barred is bar
+            }
+            wire.finish()
+            searched is true
+            drawn is true
+        }
+        if kind == 0 then wire.sleep(-1, -1)
+    }
+}
+
+main()

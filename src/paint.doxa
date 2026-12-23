@@ -1,0 +1,158 @@
+# Turns the scene into drawing calls, touching only what was damaged.
+
+module host from "./host.zig"
+import Scene, Kind, NONE from "./scene.doxa"
+import Layout, paintOrder from "./layout.doxa"
+
+# Measures the text nodes whose text or size changed.
+public function measure(^scene :: Scene) {
+    for i while i < @length(scene.changed) do i += 1 {
+        const s is scene.changed[i]
+        if scene.unmeasured[s] and scene.kind[s] == .Text then {
+            const size is scene.detail[s]
+            scene.setMeasured(s, host.textWidth(scene.body(s), size), host.textHeight(size))
+        }
+    }
+}
+
+# Moves the edges of rectangles outward to where a pixel ends, if a unit is not a
+# whole number of pixels. Everything in a pixel is painted again or nothing is.
+function toPixels(^areas :: float[]) {
+    const scale is host.scaleNow()
+    if scale == 1.0 or scale == 2.0 then return
+    for i while i < @length(areas) do i += 4 {
+        areas[i] is host.pixelBefore(areas[i])
+        areas[i + 1] is host.pixelBefore(areas[i + 1])
+        areas[i + 2] is host.pixelAfter(areas[i + 2])
+        areas[i + 3] is host.pixelAfter(areas[i + 3])
+    }
+}
+
+# Brings the canvas up to date and returns the rectangles that were repainted,
+# four numbers each.
+public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) returns float[] {
+    measure(^scene)
+    var damage is layout.update(^scene, root, width, height)
+    toPixels(^damage)
+    scene.settle()
+    # One pass per rectangle: Cairo is several times slower when it clips to a
+    # shape made of many.
+    for d while d < @length(damage) do d += 4 {
+        const cover is layout.coverOf(^scene, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        host.paintBegin(damage[d], damage[d + 1], damage[d + 2], damage[d + 3], cover == NONE)
+        if cover == NONE then paint(^scene, ^layout, root, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        else {
+            var path :: int[] is []
+            var p is cover
+            while p != NONE {
+                @push(path, p)
+                p is scene.parent[p]
+            }
+            paintFrom(^scene, ^layout, ^path, @length(path) - 1, damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        }
+        host.paintEnd()
+    }
+    return damage
+}
+
+# Draws a cover and all that comes after it. `path` leads from it up to the root,
+# and `i` is where on the way down this call is. Nothing on it fades or hides.
+function paintFrom(^scene :: Scene, ^layout :: Layout, ^path :: int[], i :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    const s is path[i]
+    if i == 0 then {
+        paint(^scene, ^layout, s, x0, y0, x1, y1)
+        return
+    }
+    const clipped is scene.clip[s]
+    if clipped then {
+        host.clipBegin()
+        layout.enter(s)
+        host.clipBox(scene.w[s], scene.h[s], scene.detail[s])
+    }
+    paintFrom(^scene, ^layout, ^path, i - 1, x0, y0, x1, y1)
+    const below is path[i - 1]
+    if scene.stacked[s] then {
+        var passed is false
+        each child in paintOrder(^scene, s) {
+            if passed then paint(^scene, ^layout, child, x0, y0, x1, y1)
+            if child == below then passed is true
+        }
+    } else {
+        const part is scene.chunk[below]
+        var c is scene.next[below]
+        while c != NONE {
+            if part != NONE and scene.chunk[c] != part then break
+            paint(^scene, ^layout, c, x0, y0, x1, y1)
+            c is scene.next[c]
+        }
+        if part != NONE then paintChunks(^scene, ^layout, scene.chunk_next[part], x0, y0, x1, y1)
+    }
+    if clipped then host.clipEnd()
+}
+
+# Takes over a canvas that already shows this scene, as after a move: works out
+# where everything is and draws nothing.
+public function adopt(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) {
+    measure(^scene)
+    layout.update(^scene, root, width, height)
+    scene.settle()
+}
+
+# Draws what a node and everything under it show inside the rectangle.
+function paint(^scene :: Scene, ^layout :: Layout, s :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    if not layout.reachMeets(^scene, s, x0, y0, x1, y1) then return
+    const opacity is scene.opacity[s]
+    # A node with nothing inside it can be faded without a layer.
+    const alone is not layout.holds(^scene, s)
+    const layered is opacity < 1.0 and not alone
+    if layered then {
+        const reach is layout.reachOf(^scene, s)
+        host.layerBegin(reach[0], reach[1], reach[2], reach[3])
+    }
+    if layout.boxMeets(s, x0, y0, x1, y1) then draw(^scene, ^layout, s, if layered then 1.0 else opacity)
+
+    if layout.insideMeets(^scene, s, x0, y0, x1, y1) then {
+        const clipped is scene.clip[s]
+        if clipped then {
+            host.clipBegin()
+            const usable is layout.enter(s)
+            if usable then host.clipBox(scene.w[s], scene.h[s], scene.detail[s])
+            else host.clipBox(0.0, 0.0, 0.0)  # an empty clip: nothing inside shows
+        }
+        if scene.stacked[s] then {
+            const order is paintOrder(^scene, s)
+            each child in order {
+                paint(^scene, ^layout, child, x0, y0, x1, y1)
+            }
+        } else {
+            const part is scene.firstChunk(s)
+            if part == NONE then paintRun(^scene, ^layout, scene.first[s], scene.slots(), x0, y0, x1, y1)
+            else paintChunks(^scene, ^layout, part, x0, y0, x1, y1)
+        }
+        if clipped then host.clipEnd()
+    }
+    if layered then host.layerEnd(opacity)
+}
+
+# Draws up to `count` siblings.
+function paintRun(^scene :: Scene, ^layout :: Layout, start_ :: int, count :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    var c is start_
+    for i while i < count and c != NONE do i += 1 {
+        if layout.reachMeets(^scene, c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
+        c is scene.next[c]
+    }
+}
+
+function paintChunks(^scene :: Scene, ^layout :: Layout, head :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    var c is head
+    while c != NONE {
+        if layout.spanMeets(c, x0, y0, x1, y1) then paintRun(^scene, ^layout, scene.chunk_first[c], scene.chunk_count[c], x0, y0, x1, y1)
+        c is scene.chunk_next[c]
+    }
+}
+
+function draw(^scene :: Scene, ^layout :: Layout, s :: int, opacity :: float) {
+    if not layout.enter(s) then return
+    if scene.kind[s] == .Rect then host.fillBox(scene.w[s], scene.h[s], scene.detail[s], scene.color[s], opacity)
+    if scene.kind[s] == .Text then host.drawText(scene.body(s), scene.detail[s], scene.color[s], opacity)
+}

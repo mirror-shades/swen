@@ -1,0 +1,238 @@
+# Swen's side of the detailed comparison with Qt. compare/race.py says what each
+# case does. As "own" it draws by itself; as "app" it sends the same changes to a
+# running Swen and waits until they are shown.
+
+module host from "./host.zig"
+module markup from "./markup.doxa"
+module paint from "./paint.doxa"
+module protocol from "./protocol.doxa"
+module wire from "./wire.zig"
+module clock from "./clock.zig"
+import Scene, rgba from "./scene.doxa"
+import Layout from "./layout.doxa"
+import file, process, time from @std()
+
+const SEEN is 500
+# A box's id is its number; that of its word is this much more.
+const TEXTS is 100000
+const GRID is 300000
+const DRAGGED is 300001
+const COVER is 300002
+const PANEL is 300003
+const LINES is 310000
+const ROWS is 40
+const PROSE is "the quick brown fox jumps over the lazy dog while seven wizards quietly mix black jugs of quartz and five boxing sphinxes judge my vow, then pack a box with liquor jugs and waltz for a bad nymph again"
+
+function least(a :: int, b :: int) returns int {
+    return if a < b then a else b
+}
+
+function colorOf(i :: int, step :: int, alpha :: int) returns int {
+    return rgba((i + step) % 16 * 12, 90, 120, alpha)
+}
+
+# One line of the log.
+function lineOf(n :: int) returns string {
+    return "{n}  {@slice(PROSE, n * 7 % 26, 140)}"
+}
+
+function change(name :: string, step :: int, count :: int) {
+    const seen is least(count, SEEN)
+    if name == "word" or name == "tick" then protocol.setText(TEXTS + step * 7 % seen, "n {1000 + step}")
+    if name == "drag" or name == "flood" then protocol.setPosition(DRAGGED, @float(step * 5 % 1200), @float(step * 3 % 680))
+    if name == "scroll" then protocol.setPosition(GRID, 0.0, @float(-(step % 100) * 3))
+    if name == "churn" then {
+        for k while k < 20 do k += 1 {
+            const i is (step * 20 + k) % seen
+            protocol.removeNode(i)
+            protocol.insertChild(GRID, -1, "rect \{ id {i} position ({i % 20 * 64}, {i // 20 * 28}) size (60, 24) background ({(i + step) % 16 * 12}, 90, 120, 255) nodes [ text \{ id {TEXTS + i} position (0, 5) text_size 12 color (255, 255, 255, 255) body \"n {step}\" \} ] \}")
+        }
+    }
+    if name == "spread" then {
+        for k while k < 20 do k += 1 {
+            const i is k * seen // 20 + k * 7 % 5
+            protocol.setBackground(i, colorOf(i, step, 255))
+        }
+    }
+    if name == "tabs" then protocol.setVisibility(GRID, step % 2 == 0)
+    if name == "fade" then protocol.setProperty(GRID, "opacity", "0.{step % 8 + 1}")
+    if name == "log" then {
+        for i while i < ROWS do i += 1 {
+            protocol.setText(LINES + i, lineOf(step + i))
+        }
+    }
+    if name == "words" or name == "under" then {
+        for i while i < seen do i += 1 {
+            protocol.setText(TEXTS + i, "n {1000 + (i + step) % 1000}")
+        }
+    }
+    if name == "pile" then {
+        for i while i < 100 do i += 1 {
+            protocol.setBackground(i, colorOf(i, step, 128))
+        }
+    }
+    if name == "colours" or name == "round" or name == "clear" then {
+        const alpha is if name == "clear" then 128 else 255
+        for i while i < count do i += 1 {
+            protocol.setBackground(i, colorOf(i, step, alpha))
+        }
+    }
+}
+
+# What a case needs before it is timed.
+function before(name :: string, count :: int) {
+    protocol.setPosition(GRID, 0.0, 0.0)
+    protocol.setPosition(DRAGGED, 0.0, 0.0)
+    protocol.setVisibility(GRID, name != "log")
+    protocol.setProperty(GRID, "opacity", "1")
+    protocol.setVisibility(COVER, name == "under")
+    protocol.setVisibility(PANEL, name == "log")
+    if name == "pile" then {
+        for i while i < 100 do i += 1 {
+            protocol.setSize(i, 640.0, 360.0)
+            protocol.setBackground(i, colorOf(i, 0, 128))
+        }
+    }
+    if name == "round" or name == "clear" then {
+        for i while i < count do i += 1 {
+            protocol.setProperty(i, "radius", if name == "round" then "8" else "0")
+        }
+    }
+}
+
+function start(own :: tetra, number :: int) {
+    if own then { if not wire.compose() then @panic("no memory") }
+    else protocol.startBatch(0, number)
+}
+
+function show(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, number :: int) {
+    if own then {
+        if not wire.reread() then @panic("too long")
+        const errors is protocol.applyBatch(^s, 1)
+        if @length(errors) > 0 then @panic(errors[0])
+        const damage is paint.refresh(^s, ^layout, root, 1280.0, 720.0)
+        for d while d < @length(damage) do d += 4 {
+            host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
+        }
+        if @length(damage) > 0 then host.present()
+        return
+    }
+    wire.finish()
+    untilShown(number)
+}
+
+# Waits until a change is shown. Gives the number of frames Swen reported meanwhile.
+function untilShown(number :: int) returns int {
+    var seen is 0
+    do {
+        const kind is wire.receive(0)
+        if kind < 0 then @panic("cut off")
+        if kind == protocol.REJECTED then {
+            wire.takeInt()
+            @panic(wire.takeText())
+        }
+        if kind == protocol.SHOWN then {
+            seen += 1
+            if wire.takeInt() == number then return seen
+        }
+        if kind == 0 then wire.sleep(-1, -1)
+    }
+}
+
+# Takes what Swen has said so far, without waiting for more. Gives the number of
+# frames that were in it.
+function drain() returns int {
+    wire.sleep(-1, 0)
+    var seen is 0
+    var kind is 1
+    while kind > 0 {
+        kind is wire.receive(0)
+        if kind == protocol.SHOWN then seen += 1
+    }
+    return seen
+}
+
+# Microseconds from one change to the next, or 0 for as fast as possible.
+function paceOf(name :: string) returns int {
+    if name == "tick" then return 16667
+    if name == "flood" then return 1000
+    return 0
+}
+
+# Runs one case for `ms`, and prints how long each change took.
+function run(^s :: Scene, ^layout :: Layout, root :: int, own :: tetra, ^number :: int, name :: string, count :: int, ms :: int) {
+    number += 1
+    start(own, number)
+    before(name, count)
+    show(^s, ^layout, root, own, number)
+    var out is "end {name}"
+    clock.sleep(150000)
+    clock.mark("start {name}\n")
+    clock.sleep(50000)
+    const pace is paceOf(name)
+    const unasked is name == "flood" and not own
+    var shown is 0
+    const began is time.monotonic()
+    var step is 1
+    while step <= 3 or (time.monotonic() - began < ms * 1000000 and step <= 200000) {
+        const t is time.monotonic()
+        if name == "idle" then {
+            if own then clock.sleep(1000000) else wire.sleep(-1, 1000)
+        } else {
+            if unasked then shown += drain()
+            number += 1
+            start(own, number)
+            change(name, step, count)
+            if unasked then wire.finish() else {
+                show(^s, ^layout, root, own, number)
+                shown += 1
+            }
+        }
+        @push(out, " {(time.monotonic() - t) // 1000}")
+        const rest is began + step * pace * 1000 - time.monotonic()
+        if pace > 0 and rest > 0 then clock.sleep(rest // 1000)
+        step += 1
+    }
+    if unasked then shown += untilShown(number)
+    @push(out, "\n")
+    clock.mark("frames {shown}\n")
+    clock.mark(out)
+    clock.sleep(250000)
+}
+
+function main() {
+    const args is process.args()
+    const own is args[1] == "own"
+    const source is file.read(args[2]) as string else { @panic("cannot read the markup") }
+    const count is @int(args[3])
+    const ms is @int(args[4])
+    var s is Scene.new()
+    var layout is Layout.new()
+    var root is 0
+    if own then {
+        const doc is markup.load(^s, "root \{ system \{ {source} \} desktop \{ size (1280, 720) \} \}", 1280, 720)
+        if doc.error != "" then @panic(doc.error)
+        root is doc.root
+        if not host.displayOpen() or not host.windowOpen(1280, 720) or not host.canvasOpen(1280, 720) then @panic(host.displayError())
+        clock.sleep(200000)
+    } else {
+        if not wire.join() then @panic("Swen is not running")
+        wire.begin(0, protocol.HELLO)
+        wire.putInt(protocol.VERSION)
+        wire.putText("race")
+        wire.finish()
+        wire.begin(0, protocol.OPEN)
+        wire.putText(source)
+        wire.finish()
+    }
+    var number is 0
+    start(own, number)
+    show(^s, ^layout, root, own, number)
+    clock.mark("ready\n")
+    clock.sleep(400000)
+    each name in @slice(args, 5, @length(args) - 5) {
+        run(^s, ^layout, root, own, ^number, name, count, ms)
+    }
+}
+
+main()
