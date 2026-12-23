@@ -35,13 +35,13 @@
 [protocol.md](./protocol.md) is the draft plan for how apps connect.
 
 - [x] Keep the scene when the window is resized.
-- [ ] A socket protocol: patches in, events out. A batch is parsed and applied inside
-      one event's block, so a client cannot make the compositor's memory grow.
-- [ ] Limits per app on nodes, text and batch size.
-- [ ] Remove an app's nodes when it disconnects.
+- [x] A socket protocol: patches in. A batch is parsed and applied inside one event's
+      block, and gone after it.
+- [x] Remove an app's nodes when it disconnects.
+- [ ] Limits per app on nodes and text. Until then an app can fill Swen's memory.
 - [ ] Event subscriptions, pointer movement, keyboard and focus (contract.md,
       sections 4 and 5).
-- [ ] A demo app that links no graphics library.
+- [x] A demo app that links no graphics library.
 
 ## Later
 

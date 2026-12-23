@@ -1,8 +1,10 @@
 # swen: command line and event loop.
 
+module apps from "./apps.doxa"
 module host from "./host.zig"
 module markup from "./markup.doxa"
 module paint from "./paint.doxa"
+module wire from "./wire.zig"
 import Scene, NONE from "./scene.doxa"
 import Layout from "./layout.doxa"
 import file, io, process, time from @std()
@@ -167,11 +169,16 @@ function runWindow(path :: string, o :: Options) {
         path is path, stats is o.stats, width is width, height is height,
         opened is false, frames is 0, leave is Leave.Load, root is NONE, w is 0.0, h is 0.0,
     }
+    # Without it the desktop still works, only alone.
+    if wire.serve() then io.eprintln("swen: apps connect at {wire.servedAt()}")
+    else io.eprintln("swen: no place for a socket; apps cannot connect")
+
     # Only holds nodes on their way from one document's block to the next.
     var kept is Scene.new()
     while session.leave != .Quit {
         runDocument(^session, ^kept)
     }
+    wire.stop()
     host.close()
 }
 
@@ -186,9 +193,12 @@ function runDocument(^session :: Session, ^kept :: Scene) {
         session.root is kept.moveTo(^scene, session.root)
         paint.adopt(^scene, ^layout, session.root, session.w, session.h)
     } else {
+        const waiting is session.root
         loadDocument(^session, ^scene)
+        if waiting != NONE then apps.bringBack(^kept, waiting, ^scene, session.root)
     }
     const root is session.root
+    const connection is host.displayConnection()
 
     # One turn of this loop is one event. Whatever handling it allocates is
     # gone before the next, and with nothing to do it sleeps.
@@ -207,6 +217,9 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             }
         }
 
+        # Also for a batch that changed nothing one can see.
+        apps.reportShown()
+
         # Only here, where the canvas shows the scene as it is, can the next
         # block take the canvas over without drawing.
         if scene.sparse() then {
@@ -215,8 +228,13 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             return
         }
 
-        const event is host.waitEvent()
-        if event == 1 then {
+        const event is host.takeEvent()
+        if event == 0 then {
+            # Where the display has no connection to wait on, look often instead.
+            const patience is if connection >= 0 then -1 else 8
+            const busy is apps.attend(^scene, root)
+            wire.sleep(connection, if busy then 0 else patience)
+        } else if event == 1 then {
             session.leave is Leave.Quit
             return
         } else if event == 2 then {
@@ -229,6 +247,7 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             # A file that no longer loads leaves the running scene alone.
             const wrong is problem(session.path, session.width, session.height)
             if wrong == "" then {
+                session.root is apps.setAside(^scene, root, ^kept)
                 session.leave is Leave.Load
                 return
             }

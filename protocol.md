@@ -2,7 +2,7 @@
 
 How an app in its own process shows a UI through Swen. [contract.md](./contract.md)
 says what the messages mean; this says how they travel, and in what order to build
-it. **A draft: nothing here is built yet.**
+it. Steps 1 and 2 are built.
 
 ## Goals
 
@@ -39,8 +39,8 @@ things to get right:
   may have read it from the connection by then, and `poll` would not see it.
 - SDL repeats held keys on Wayland by its own timer, so `poll` needs a short time
   limit while a key is down.
-- It is not tested on Wayland yet. Where SDL gives no connection to wait on, the
-  thread is the fallback.
+- It is not tested on Wayland yet. Where SDL gives no connection to wait on, Swen
+  looks for messages every 8 ms instead, which costs a little when idle.
 
 ## Messages
 
@@ -54,7 +54,7 @@ things to get right:
 | From Swen | |
 | --- | --- |
 | `Welcome` | Version, screen size, limits and what is supported |
-| `Rejected` | A batch number, which op, and why. The others still apply |
+| `Rejected` | A batch number, or 0 for `Open`, and which op and why. The others still apply |
 | `Shown` | The latest batch number now on the screen |
 | `Event` | A node's id, the kind of event and its details |
 | `CloseRequested` | The user wants the app gone |
@@ -70,7 +70,7 @@ things to get right:
 | --- | --- |
 | Bytes being received or sent | Fixed buffers in `host.zig`, one pair per app |
 | A decoded batch | The event's block, gone at its `}` |
-| Which apps are connected | A fixed table in the session's block |
+| Which apps are connected | A fixed table in `wire.zig` |
 | An app's nodes | The scene |
 
 The table holds app numbers and never slots, because slots change when a scene moves.
@@ -82,18 +82,38 @@ First guesses, to adjust after measuring: 32 apps, 20,000 nodes, 4 MB of text an
 stops reading until its buffer is full, ends that connection. Pointer movement is
 merged rather than queued.
 
+Not enforced yet, but for the number of apps, the size of a message, and cutting off
+an app that does not read.
+
 ## Order of work
 
-1. **Done: keep the scene when the window is resized.** It used to reload the document,
-   which would have removed every app.
-2. **Connect and draw.** `Hello`, `Open`, `Batch`, `Rejected`, and removing the nodes
-   when an app leaves or dies. Reloading the desktop with `r` must keep connected apps.
-3. **Limits and hostile input.** Random and cut-off messages, floods, and apps that
-   die halfway. Memory must stay flat over thousands of connections.
-4. **A demo app and measurements.** A clock and a counter that link no graphics
-   library, and an app-in-its-own-process row in `-- compare`.
-5. **Input.** Presses first, with `Shown`, then movement, scrolling, keyboard and
-   focus.
+1. **Done: keep the scene when the window is resized.**
+2. **Done: connect and draw.** `Hello`, `Open`, `Batch`, `Rejected` and `Shown`. An
+   app's nodes go when it leaves or dies, and stay when the desktop is loaded again
+   with `r`. `src/demo.doxa` is an app that links only libc.
+3. **Limits** on nodes and text for each app. Malformed messages, floods and thousands
+   of connections are tested already (`tests/apps.py`).
+4. **An app row in `-- compare`**, to count both processes.
+5. **Input.** Presses first, then movement, scrolling, keyboard and focus.
+6. **Wayland apps as nodes**, for the comparison below.
+
+## The three-way comparison
+
+One real app, three ways: its Wayland version under Hyprland, the same program shown
+by Swen, and a version written for Swen.
+
+**The app is rofi**, the launcher. It is in real use, small, all text and lists, and
+draws on the CPU into shared memory, so Swen can host it without the GPU.
+
+| | Needs |
+| --- | --- |
+| rofi under Hyprland | Nothing |
+| A launcher written for Swen | Step 5: keyboard and focus |
+| rofi shown by Swen | Step 6: Swen as a Wayland server, with shared-memory buffers, a keyboard and the layer shell extension |
+
+To compare: CPU per key press in the app and in the compositor, memory, start, and the
+time from a key press to the screen. Hyprland draws with the GPU and Swen does not, so
+their CPU figures do not measure the same work.
 
 ## Done when
 

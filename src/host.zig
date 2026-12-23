@@ -6,6 +6,7 @@ const std = @import("std");
 const c = @cImport({
     @cInclude("cairo/cairo.h");
     @cInclude("SDL2/SDL.h");
+    @cInclude("SDL2/SDL_syswm.h");
 });
 
 var surface: ?*c.cairo_surface_t = null;
@@ -354,12 +355,25 @@ pub fn presentAll() void {
     present();
 }
 
-/// Sleeps until something happens the compositor cares about.
+extern "c" fn XConnectionNumber(*anyopaque) c_int;
+extern "c" fn wl_display_get_fd(*anyopaque) c_int;
+
+/// The connection to wait on for the display's events, or -1 if SDL has none.
+pub fn displayConnection() i64 {
+    var info: c.SDL_SysWMinfo = undefined;
+    info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
+    if (c.SDL_GetWindowWMInfo(window, &info) == 0) return -1;
+    if (info.subsystem == c.SDL_SYSWM_X11) return XConnectionNumber(@ptrCast(info.info.x11.display orelse return -1));
+    if (info.subsystem == c.SDL_SYSWM_WAYLAND) return wl_display_get_fd(@ptrCast(info.info.wl.display orelse return -1));
+    return -1;
+}
+
+/// The next thing that happened that the compositor cares about, or 0. SDL may
+/// have read an event already, so wait only after this has returned 0.
 /// 1 quit, 2 pointer pressed, 3 resized, 4 needs presenting again, 5 reload.
-pub fn waitEvent() i64 {
+pub fn takeEvent() i64 {
     var e: c.SDL_Event = undefined;
-    while (true) {
-        if (c.SDL_WaitEvent(&e) == 0) return 1;
+    while (c.SDL_PollEvent(&e) != 0) {
         switch (e.type) {
             c.SDL_QUIT => return 1,
             c.SDL_MOUSEBUTTONDOWN => {
@@ -384,6 +398,7 @@ pub fn waitEvent() i64 {
             else => {},
         }
     }
+    return 0;
 }
 
 pub fn eventX() i64 {

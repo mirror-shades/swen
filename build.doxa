@@ -1,6 +1,8 @@
 # doxa run build.doxa            builds bin/swen
 # doxa run build.doxa -- test    builds and runs the tests
 # doxa run build.doxa -- bench   builds and runs the benchmark
+# doxa run build.doxa -- apps    tests connected apps; build swen and demo first
+# doxa run build.doxa -- demo    builds bin/swen-demo, an app to run beside swen
 # doxa run build.doxa -- compare builds and runs the comparison with GTK and Qt
 
 import build, process, host from @std()
@@ -21,20 +23,26 @@ c.optimization is build.Optimization.Speed
 
 const args is process.args()
 const what is if @length(args) > 1 then args[1] else "swen"
-if what != "swen" and what != "test" and what != "bench" and what != "compare" then @panic("nothing to build called '{what}'")
+if what != "swen" and what != "test" and what != "bench" and what != "compare" and what != "demo" and what != "apps" then @panic("nothing to build called '{what}'")
+if what == "apps" then {
+    const tested is process.execArgs("tests/apps.py", []) as process.Term else {
+        @panic("cannot run tests/apps.py")
+    }
+    @exit(if tested.succeeded() then 0 else 1)
+}
 const name is if what == "swen" then "swen" else "swen-{what}"
 const source is if what == "swen" then "src/main.doxa" else "src/{what}.doxa"
 var exe is build.Executable.new(name, source, "bin/{name}")
 exe.include(cairoDir("includedir"))
 exe.libdir(cairoDir("libdir"))
-exe.link(["cairo", "SDL2"])
+if what != "demo" then exe.link(["cairo", "SDL2", "X11", "wayland-client"])
 c.addArtifact(exe)
 
 const built is build.run(c) as process.Term else {
     @panic("cannot run the compiler")
 }
 if not built.succeeded() then @exit(1)
-if what != "swen" then {
+if what != "swen" and what != "demo" then {
     const program is if what == "compare" then "compare/run.py" else "bin/{name}"
     const ran is process.execArgs(program, []) as process.Term else {
         @panic("cannot run {program}")

@@ -97,6 +97,13 @@ function applyOne(^scene :: Scene, owner :: int, p :: Patch) returns string {
         if not inRange(v) then return "number out of range"
     }
 
+    # Where an app is, and that it stays within its bounds, is not up to it.
+    if isSurface(^scene, s) then {
+        const placed is p.op == .SetPosition or (p.op == .SetProperty and (p.key == "position" or p.key == "z"))
+        if placed then return "an app cannot place itself"
+        if p.op == .SetProperty and p.key == "clip" then return "an app is always clipped"
+    }
+
     match p.op {
         .SetText then {
             if kind != .Text then return "not a text node"

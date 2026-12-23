@@ -1,0 +1,145 @@
+# The connected apps: takes their messages and changes their part of the scene.
+#
+# Nothing is kept about them here. The connection knows an app's owner number,
+# and the scene knows what that owner has, so a scene can be moved or its desktop
+# loaded again without telling anyone.
+
+module markup from "./markup.doxa"
+module patch from "./patch.doxa"
+module protocol from "./protocol.doxa"
+module wire from "./wire.zig"
+import Scene, NONE from "./scene.doxa"
+
+# Reported for each batch at most; the rest are only counted.
+const MAX_REPORTS is 8
+
+# Takes at most one message from each app, so that none can keep the others or
+# the user waiting. False if there was nothing to take.
+public function attend(^scene :: Scene, root :: int) returns tetra {
+    wire.admit()
+    var busy is false
+    for peer while peer < wire.places() do peer += 1 {
+        const kind is wire.receive(peer)
+        if kind != 0 then {
+            busy is true
+            const goes_on is kind > 0 and handle(^scene, root, peer, kind)
+            if not goes_on then dismiss(^scene, root, peer)
+        }
+    }
+    return busy
+}
+
+# Tells the apps which of their batches are now on the screen.
+public function reportShown() {
+    for peer while peer < wire.places() do peer += 1 {
+        const number is wire.takeApplied(peer)
+        if number >= 0 then {
+            wire.begin(peer, protocol.SHOWN)
+            wire.putInt(number)
+            wire.finish()
+        }
+    }
+}
+
+function dismiss(^scene :: Scene, root :: int, peer :: int) {
+    const s is surfaceOf(^scene, root, wire.owner(peer))
+    if s != NONE then scene.remove(s)
+    wire.release(peer)
+}
+
+# An owner's app node, or NONE.
+function surfaceOf(^scene :: Scene, root :: int, owner :: int) returns int {
+    var s is scene.first[root]
+    while s != NONE {
+        if scene.owner[s] == owner then return s
+        s is scene.next[s]
+    }
+    return NONE
+}
+
+# Acts on a message. False ends the connection.
+function handle(^scene :: Scene, root :: int, peer :: int, kind :: int) returns tetra {
+    const owner is wire.owner(peer)
+    if kind == protocol.HELLO then {
+        const version is wire.takeInt()
+        wire.takeText()
+        if not wire.takenWhole() then return false
+        if version != protocol.VERSION then return false
+        const desktop is scene.first[root]
+        wire.begin(peer, protocol.WELCOME)
+        wire.putInt(protocol.VERSION)
+        wire.putInt(@int(scene.w[desktop]))
+        wire.putInt(@int(scene.h[desktop]))
+        wire.finish()
+        return true
+    }
+    if kind == protocol.OPEN then {
+        const source is wire.takeText()
+        if not wire.takenWhole() then return false
+        const error is open(^scene, root, owner, source)
+        if error != "" then reject(peer, 0, error)
+        return true
+    }
+    if kind == protocol.BATCH then {
+        const number is wire.takeInt()
+        const batch is protocol.takeBatch()
+        if not wire.takenWhole() or number < 0 then return false
+        const errors is patch.apply(^scene, owner, batch)
+        each error at i in errors {
+            if i < MAX_REPORTS then reject(peer, number, error)
+        }
+        if @length(errors) > MAX_REPORTS then reject(peer, number, "and {@length(errors) - MAX_REPORTS} more")
+        wire.applied(peer, number)
+        return true
+    }
+    return false
+}
+
+function reject(peer :: int, number :: int, why :: string) {
+    wire.begin(peer, protocol.REJECTED)
+    wire.putInt(number)
+    wire.putSome(why)
+    wire.finish()
+}
+
+# Puts an app on the desktop. It says how large it is; where it goes is not its
+# choice, or it could cover another.
+function open(^scene :: Scene, root :: int, owner :: int, source :: string) returns string {
+    if surfaceOf(^scene, root, owner) != NONE then return "already open"
+    const error is markup.loadApp(^scene, owner, root, source)
+    if error != "" then return error
+    const s is surfaceOf(^scene, root, owner)
+    const desktop is scene.first[root]
+    if scene.w[s] > scene.w[desktop] or scene.h[s] > scene.h[desktop] then {
+        scene.remove(s)
+        return "larger than the desktop"
+    }
+    const step is @float(owner % 8) * 32.0
+    scene.setPosition(s, least(40.0 + step, scene.w[desktop] - scene.w[s]), least(40.0 + step, scene.h[desktop] - scene.h[s]))
+    scene.setZ(s, 0)
+    return ""
+}
+
+function least(a :: float, b :: float) returns float {
+    return if a < b then a else b
+}
+
+# Takes the connected apps along when the desktop is loaded again: they wait
+# under one node of the kept scene.
+public function setAside(^scene :: Scene, root :: int, ^kept :: Scene) returns int {
+    const holder is kept.create(.Container, 0)
+    var s is scene.first[root]
+    while s != NONE {
+        const following is scene.next[s]
+        if wire.peerOf(scene.owner[s]) >= 0 then kept.insert(holder, scene.moveTo(^kept, s), -1)
+        s is following
+    }
+    return holder
+}
+
+public function bringBack(^kept :: Scene, holder :: int, ^scene :: Scene, root :: int) {
+    while kept.first[holder] != NONE {
+        scene.insert(root, kept.moveTo(^scene, kept.first[holder]), -1)
+    }
+    kept.remove(holder)
+}

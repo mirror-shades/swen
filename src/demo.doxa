@@ -1,0 +1,53 @@
+# An app in its own process: it counts the seconds it has been running. It links
+# no graphics library; all it does is send markup, then a word a second.
+
+module patch from "./patch.doxa"
+module protocol from "./protocol.doxa"
+module wire from "./wire.zig"
+import io, time from @std()
+
+const SWEN is 0
+
+const LOOKS is "app \{
+    id demo
+    size (260, 110)
+    background (30, 34, 46, 240)
+    radius 16
+    nodes [
+        text \{ id title position (18, 14) text_size 14 color (150, 160, 180, 255) body \"running for\" \}
+        text \{ id seconds position (18, 40) text_size 36 color (255, 255, 255, 255) body \"0 s\" \}
+    ]
+\}"
+
+function main() {
+    if not wire.join() then {
+        io.eprintln("demo: Swen is not running")
+        @exit(1)
+    }
+    wire.begin(SWEN, protocol.HELLO)
+    wire.putInt(protocol.VERSION)
+    wire.putText("demo")
+    wire.finish()
+    wire.begin(SWEN, protocol.OPEN)
+    wire.putText(LOOKS)
+    wire.finish()
+
+    const began is time.monotonic()
+    var second is 0
+    do {
+        const kind is wire.receive(SWEN)
+        if kind < 0 then return
+        if kind == protocol.REJECTED then {
+            const number is wire.takeInt()
+            io.eprintln("demo: batch {number} rejected: {wire.takeText()}")
+        }
+        const ms is (time.monotonic() - began) // 1000000
+        if ms // 1000 > second then {
+            second is ms // 1000
+            protocol.sendBatch(SWEN, second, [patch.setText("seconds", "{second} s")])
+        }
+        if kind == 0 then wire.sleep(-1, 1000 - ms % 1000)
+    }
+}
+
+main()

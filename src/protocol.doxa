@@ -1,0 +1,91 @@
+# What the messages between Swen and an app say (protocol.md). Both ends use
+# this file, so an op is written and read side by side.
+#
+# A decoded batch is an ordinary value: it lives in the block of the event that
+# brought it. wire.zig does the bytes.
+
+module wire from "./wire.zig"
+import Patch, Op from "./patch.doxa"
+
+public const VERSION is 1
+
+# From an app.
+public const HELLO is 1   # version, name
+public const OPEN is 2    # markup of one app
+public const BATCH is 3   # number, count, ops
+public const CLOSE is 4
+
+# From Swen.
+public const WELCOME is 101   # version, screen width, height
+public const REJECTED is 102  # number, why
+public const SHOWN is 103     # number
+
+# The ops in the order their numbers have on the wire, from 1.
+const OPS is [
+    Op.SetText, Op.SetBackground, Op.SetForeground, Op.SetPosition, Op.SetSize, Op.SetTransform,
+    Op.SetVisibility, Op.SetProperty, Op.InsertChild, Op.RemoveNode, Op.ReplaceChildren,
+]
+
+function numbersIn(op :: Op) returns int {
+    if op == .SetPosition or op == .SetSize then return 2
+    if op == .SetTransform then return 6
+    return 0
+}
+
+function hasText(op :: Op) returns tetra {
+    return op == .SetText or op == .SetProperty or op == .InsertChild or op == .ReplaceChildren
+}
+
+function hasValue(op :: Op) returns tetra {
+    return op == .SetBackground or op == .SetForeground or op == .SetVisibility or op == .InsertChild
+}
+
+public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
+    wire.begin(peer, BATCH)
+    wire.putInt(number)
+    wire.putInt(@length(batch))
+    each p in batch {
+        each op at i in OPS {
+            if op == p.op then wire.putInt(i + 1)
+        }
+        wire.putText(p.node)
+        if p.op == .SetProperty then wire.putText(p.key)
+        if hasText(p.op) then wire.putText(p.text)
+        if hasValue(p.op) then wire.putInt(p.value)
+        for k while k < numbersIn(p.op) do k += 1 {
+            wire.putFloat(if k < @length(p.numbers) then p.numbers[k] else 0.0)
+        }
+    }
+    wire.finish()
+}
+
+# Reads the ops of a batch, after its number. If the message is malformed,
+# `wire.takenWhole()` is false afterwards.
+public function takeBatch() returns Patch[] {
+    var batch :: Patch[] is []
+    const count is wire.takeInt()
+    # Every op takes some bytes, so a false count ends with the message.
+    for i while i < count and not wire.spoiled() do i += 1 {
+        const code is wire.takeInt()
+        if code < 1 or code > @length(OPS) then {
+            # Nothing after it can be understood. This much is never there.
+            while not wire.spoiled() {
+                wire.takeFloat()
+            }
+            return batch
+        }
+        const op is OPS[code - 1]
+        const node is wire.takeText()
+        const key is if op == .SetProperty then wire.takeText() else ""
+        const text is if hasText(op) then wire.takeText() else ""
+        var value is 0
+        if op == .SetBackground or op == .SetForeground then value is wire.takeColor()
+        else if hasValue(op) then value is wire.takeInt()
+        var numbers :: float[] is []
+        for k while k < numbersIn(op) do k += 1 {
+            @push(numbers, wire.takeFloat())
+        }
+        @push(batch, $Patch { op is op, node is node, text is text, key is key, numbers is numbers, value is value })
+    }
+    return batch
+}

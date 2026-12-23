@@ -18,6 +18,8 @@ files of Cairo and SDL2.
 ```sh
 doxa run build.doxa              # builds bin/swen
 doxa run build.doxa -- test      # builds and runs the tests
+doxa run build.doxa -- demo      # builds bin/swen-demo, an app to run beside `swen run`
+doxa run build.doxa -- apps      # tests connected apps; build swen and the demo first
 doxa run build.doxa -- bench     # builds and runs the benchmark
 doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minutes
 ```
@@ -48,8 +50,11 @@ bin/swen check root.swen
 | `src/patch.doxa` | Patch ops: how an app changes its nodes |
 | `src/layout.doxa` | Where everything is, hit-testing, damage |
 | `src/paint.doxa` | Turns the damaged part into drawing calls |
+| `src/apps.doxa` | Connected apps: their messages and their part of the scene |
+| `src/protocol.doxa`, `src/wire.zig` | What messages say; sockets and buffers |
+| `src/demo.doxa` | An app in its own process |
 | `src/main.doxa` | Command line and event loop |
-| `src/host.zig` | Cairo and SDL. Doxa reaches C through Zig, so this one file is Zig |
+| `src/host.zig` | Cairo and SDL. Doxa reaches C through Zig, so this file and `wire.zig` are Zig |
 
 ## Built around arenas
 

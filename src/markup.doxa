@@ -66,6 +66,18 @@ public function loadNodes(^scene :: Scene, owner :: int, parent :: int, index ::
     return parser.error
 }
 
+# Reads one app, as it would stand inside `system`, and puts it on top. On an
+# error the scene is unchanged.
+public function loadApp(^scene :: Scene, owner :: int, root :: int, source :: string) returns string {
+    var tokens :: Token[] is []
+    const bad is lex(source, ^tokens)
+    if bad != "" then return bad
+    var parser is Parser.new(tokens, 0, 0)
+    const s is parser.application(^scene, root, owner)
+    if parser.error != "" and s != NONE then scene.remove(s)
+    return parser.error
+}
+
 # Sets one property from its markup spelling: ("opacity", "0.5"),
 # ("position", "(10, 20)").
 public function setProperty(^scene :: Scene, s :: int, name :: string, value :: string) returns string {
@@ -281,6 +293,18 @@ struct Parser {
                 this.fail("expected 'app', found '{name}'")
             }
         }
+    }
+
+    # A whole source that is one app.
+    public method application(^scene :: Scene, root :: int, owner :: int) returns int {
+        if this.tokens[0].kind != .Word or this.tokens[0].text != "app" then {
+            this.fail("expected 'app'")
+            return NONE
+        }
+        this.step()
+        const s is this.surface(^scene, root, owner)
+        if this.error == "" and not this.atEnd() then this.fail("unexpected text after the app's closing brace")
+        return s
     }
 
     # The desktop or an app: a filled rectangle that clips what is inside it.
