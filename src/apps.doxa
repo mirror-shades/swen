@@ -47,7 +47,7 @@ function dismiss(^scene :: Scene, root :: int, peer :: int) {
 }
 
 # An owner's app node, or NONE.
-function surfaceOf(^scene :: Scene, root :: int, owner :: int) returns int {
+public function surfaceOf(^scene :: Scene, root :: int, owner :: int) returns int {
     var s is scene.first[root]
     while s != NONE {
         if scene.owner[s] == owner then return s

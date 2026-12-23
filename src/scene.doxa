@@ -22,6 +22,16 @@ public const NONE is -1
 # Owner of the desktop's own nodes. Apps are numbered from 1.
 public const DESKTOP is 0
 
+# Owner of the frame Swen draws around the app that has the keyboard.
+public const FRAME is 999999
+
+# What a node can ask to be told (`events` in markup), to be added up. Keys are
+# for an app as a whole, so KEYS counts only on its own node.
+public const PRESS is 1
+public const MOVE is 2
+public const SCROLL is 4
+public const KEYS is 8
+
 # Owners from here on are connected apps, and are held to the limits below. A file
 # is the user's own.
 public const GUEST is 1000000
@@ -109,6 +119,7 @@ public struct Scene {
     public visible :: tetra[],
     public clip :: tetra[],
     public hittable :: tetra[],
+    public wants :: byte[],
 
     # Which numbers follow the screen: one base 3 digit for each, from X up.
     public follows :: int[],
@@ -171,7 +182,7 @@ public struct Scene {
             x is [], y is [], w is [], h is [], turn is [], matrix is [], free_turns is [],
             opacity is [], detail is [], z is [],
             color is [],
-            visible is [], clip is [], hittable is [],
+            visible is [], clip is [], hittable is [], wants is [],
             follows is [], stacked is [], touched is [], moved is [], lonely is [], tinted is [],
             changed is [], bereft is [], recoloured is [], unmeasured is [],
             text is pool,
@@ -228,6 +239,7 @@ public struct Scene {
         other.setVisible(n, this.visible[s])
         other.setClip(n, this.clip[s])
         other.setHittable(n, this.hittable[s])
+        other.wants[n] is this.wants[s]
         other.follows[n] is this.follows[s]
         other.setBody(n, this.body(s))
         if this.number[s] == NONE then other.setId(n, this.id(s)) else other.setNumber(n, this.number[s])
@@ -280,6 +292,7 @@ public struct Scene {
         this.visible[s] is true
         this.clip[s] is false
         this.hittable[s] is true
+        this.wants[s] is 0
         this.unmeasured[s] is kind == .Text
         this.follows[s] is 0
         this.stacked[s] is false
@@ -312,6 +325,7 @@ public struct Scene {
         @push(this.visible, true)
         @push(this.clip, false)
         @push(this.hittable, true)
+        @push(this.wants, 0)
         @push(this.follows, 0)
         @push(this.stacked, false)
         @push(this.touched, false)
@@ -906,6 +920,14 @@ public struct Scene {
 
     public method setHittable(s :: int, hittable :: tetra) {
         this.hittable[s] is hittable
+    }
+
+    public method setWants(s :: int, wants :: int) {
+        this.wants[s] is @byte(wants)
+    }
+
+    public method hears(s :: int, what :: int) returns tetra {
+        return @int(this.wants[s]) // what % 2 == 1
     }
 
     # Whether a number follows the screen, and which way. Whoever sets such a

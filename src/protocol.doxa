@@ -9,7 +9,7 @@ module wire from "./wire.zig"
 import Patch, Op from "./patch.doxa"
 import Scene, NONE from "./scene.doxa"
 
-public const VERSION is 2
+public const VERSION is 3
 
 # From an app.
 public const HELLO is 1   # version, name
@@ -21,6 +21,32 @@ public const CLOSE is 4
 public const WELCOME is 101   # version, screen width, height, nodes and bytes of text allowed
 public const REJECTED is 102  # number, why
 public const SHOWN is 103     # number
+public const EVENT is 104     # which, the node's number (or -1 and its text), details
+
+# What an event can be, and its details. Places are x and y from the app's corner.
+public const PRESSED is 1   # x, y, button, modifiers
+public const RELEASED is 2  # the same; on the app itself if the pointer has left what was pressed
+public const MOVED is 3     # x, y
+public const LEFT is 4
+public const SCROLLED is 5  # x, y, steps right, steps down
+public const KEY is 6       # place on the keyboard, meaning, modifiers, 0 let go or 1 pressed or 2 repeated
+public const TYPED is 7     # text, without control characters
+public const FOCUSED is 8   # 1 if the keyboard is now the app's, 0 if not
+
+# The meaning of some keys. Those that write something mean their character.
+public const ENTER is 13
+public const ESCAPE is 27
+public const BACKSPACE is 8
+public const TAB is 9
+public const SPACE is 32
+public const RIGHT is 1073741903
+public const LEFTWARD is 1073741904
+public const DOWN is 1073741905
+public const UP is 1073741906
+public const PAGE_UP is 1073741899
+public const PAGE_DOWN is 1073741902
+public const HOME is 1073741898
+public const END is 1073741901
 
 # The ops in the order their numbers have on the wire, from 1.
 const OPS is [

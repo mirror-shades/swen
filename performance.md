@@ -305,3 +305,31 @@ about 28 times cheaper.
 - **Virtual lists.** Real GTK and Qt apps avoid making 10,000 widgets. That size
   shows how cost grows, not how a well-made app behaves.
 - Delay from input to screen, power, and large screens.
+
+## A launcher, against rofi
+
+`compare/launcher.py`: Swen with its launcher, and rofi 2.1.2 (`-x11 -show run`), off screen
+on one X server, with the same names in `PATH`, 15 rows, a window as wide and the same
+font. Medians on a quiet machine. CPU counts everyone involved: the X server, and for Swen
+both Swen and the launcher.
+
+| | Swen, 3,000 names | rofi | Swen, 30,000 names | rofi |
+| --- | --- | --- | --- | --- |
+| From the shortcut to the list | 21 ms | 51 ms | 72 ms | 82 ms |
+| CPU for that | 9 ms | 43 ms | 58 ms | 71 ms |
+| A typed letter, until it shows | 1.0 ms | 2.6 ms | 1.6 ms | 5.8 ms |
+| CPU for that | 0.8 ms | 3.6 ms | 1.3 ms | 13.3 ms |
+| One row down | 1.2 ms | 1.8 ms | 1.2 ms | 1.9 ms |
+| CPU for that | 0.8 ms | 1.5 ms | 0.8 ms | 1.6 ms |
+| Memory of the launcher | 4.6 MB | 7.2 MB | 6.3 MB | 12.9 MB |
+
+What to keep in mind:
+
+- **Rofi does more.** It has themes, icons, history and sorting, shapes its text, and
+  its default look has a scroll bar and striped rows.
+- **Swen itself takes 12 MB on top**, which is there anyway for all apps. For rofi that is
+  the X server, which is not counted.
+- **The start is not quite the same work.** rofi was started by the test itself, and Swen
+  starts its launcher when it sees the shortcut.
+- **This is X11, not Wayland.** Rofi under Hyprland, and rofi shown by Swen, are still to
+  come (protocol.md).

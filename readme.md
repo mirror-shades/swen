@@ -7,8 +7,8 @@ loop of its own.
 
 ![Two apps over a desktop](./examples/apps.png)
 
-> **Status:** early prototype. One process, one window, no app protocol yet. See
-> [plan.md](./plan.md).
+> **Status:** early prototype. Apps connect over a socket, draw and get input, inside
+> one window. See [plan.md](./plan.md).
 
 ## Building
 
@@ -19,17 +19,21 @@ files of Cairo and SDL2.
 doxa run build.doxa              # builds bin/swen
 doxa run build.doxa -- test      # builds and runs the tests
 doxa run build.doxa -- demo      # builds bin/swen-demo, an app to run beside `swen run`
-doxa run build.doxa -- apps      # tests connected apps; build swen and the demo first
+doxa run build.doxa -- launcher  # builds bin/swen-launcher, which starts programs
+doxa run build.doxa -- apps      # tests connected apps; build swen, demo and launcher first
 doxa run build.doxa -- bench     # builds and runs the benchmark
 doxa run build.doxa -- race      # compares with Qt in detail; takes 2 minutes
 doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minutes
 ```
+
+`compare/launcher.py` compares the launcher with rofi.
 
 The first build also compiles the Zig parts and can take a minute or two. After
 that it takes seconds.
 
 ```sh
 bin/swen run root.swen --stats            # r reloads the file, escape quits
+bin/swen run root.swen --launcher bin/swen-launcher   # control+alt+space opens it
 bin/swen shot examples/apps.swen out.png --size 640x420
 bin/swen dump examples/apps.swen          # the scene tree with its bounds
 bin/swen check root.swen
@@ -52,8 +56,9 @@ bin/swen check root.swen
 | `src/layout.doxa` | Where everything is, hit-testing, damage |
 | `src/paint.doxa` | Turns the damaged part into drawing calls |
 | `src/apps.doxa` | Connected apps: their messages and their part of the scene |
+| `src/input.doxa` | Who gets the keyboard and the pointer: [security.md](./security.md) |
 | `src/protocol.doxa`, `src/wire.zig` | What messages say; sockets and buffers |
-| `src/demo.doxa` | An app in its own process |
+| `src/demo.doxa`, `src/launcher.doxa` | Apps in their own process |
 | `src/main.doxa` | Command line and event loop |
 | `src/host.zig` | Cairo and SDL. Doxa reaches C through Zig, so this file and `wire.zig` are Zig |
 
@@ -119,7 +124,8 @@ different id from `id "17"`.
 | `position` | all | `(x, y)` from the parent |
 | `opacity` | all | 0 to 1, for the node and its children together |
 | `z` | all | order among siblings; ties keep document order |
-| `visible`, `hittest` | all | `true` or `false` |
+| `visible`, `hittest` | all | `true` or `false`; an app itself is always hit |
+| `events` | all | `(press, move, scroll, keys)`, any of them; `keys` counts on an app itself |
 | `size` | `rect`, `container` | `(width, height)`; required on `rect` |
 | `clip` | `rect`, `container` | cut children to this node; always on for apps |
 | `background`, `radius` | `rect` | `(r, g, b, a)` from 0 to 255; a number |

@@ -71,6 +71,19 @@ extern "c" fn chmod([*:0]const u8, c_uint) c_int;
 extern "c" fn close(c_int) c_int;
 extern "c" fn madvise(*anyopaque, usize, c_int) c_int;
 extern "c" fn getuid() c_uint;
+extern "c" fn socketpair(c_int, c_int, c_int, *[2]c_int) c_int;
+extern "c" fn fork() c_int;
+extern "c" fn waitpid(c_int, ?*c_int, c_int) c_int;
+extern "c" fn setsid() c_int;
+extern "c" fn open([*:0]const u8, c_int, ...) c_int;
+extern "c" fn dup2(c_int, c_int) c_int;
+extern "c" fn fcntl(c_int, c_int, ...) c_int;
+extern "c" fn close_range(c_uint, c_uint, c_int) c_int;
+extern "c" var environ: [*:null]?[*:0]const u8;
+extern "c" fn unsetenv([*:0]const u8) c_int;
+extern "c" fn execve([*:0]const u8, [*:null]const ?[*:0]const u8, [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn execvp([*:0]const u8, [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn _exit(c_int) noreturn;
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 extern "c" fn __errno_location() *c_int;
 
@@ -143,6 +156,13 @@ pub fn servedAt() []const u8 {
 
 /// Connects an app to Swen, as peer 0.
 pub fn join() bool {
+    if (getenv("SWEN_FD")) |given| {
+        const fd = std.fmt.parseInt(c_int, std.mem.span(given), 10) catch return false;
+        // For this program alone, not for those it starts.
+        _ = unsetenv("SWEN_FD");
+        if (fd < 3 or fcntl(fd, 2, @as(c_int, 1)) != 0) return false;
+        return seat(&peers[0], fd);
+    }
     const a = address(0) orelse return false;
     const s = socket(UNIX, STREAM, 0);
     if (s < 0) return false;
@@ -188,6 +208,81 @@ pub fn admit() void {
         const place = if (known) freePlace() else null;
         if (place == null or !seat(place.?, fd)) _ = close(fd);
     }
+}
+
+/// Whether a peer reads what it is sent well enough to be told of things it can
+/// miss, such as the pointer's way.
+pub fn keepsUp(i: i64) bool {
+    const p = &peers[@intCast(i)];
+    return p.fd >= 0 and p.waiting < KEPT;
+}
+
+/// Starts a program that is connected from its birth, over a socket nobody else
+/// can reach. Returns its owner number, or 0.
+pub fn launch(program: []const u8) i64 {
+    if (program.len == 0 or program.len >= 4096) return 0;
+    var path: [4096]u8 = [_]u8{0} ** 4096;
+    @memcpy(path[0..program.len], program);
+    const file: [*:0]const u8 = @ptrCast(&path);
+    // Put together before the fork: SDL has threads, and one of them may hold the
+    // allocator's lock at that moment, for good in the child.
+    var count: usize = 0;
+    while (environ[count] != null) count += 1;
+    const env = std.heap.page_allocator.allocSentinel(?[*:0]const u8, count + 1, null) catch return 0;
+    defer std.heap.page_allocator.free(env);
+    var kept: usize = 0;
+    for (environ[0..count]) |given| {
+        if (std.mem.startsWith(u8, std.mem.span(given.?), "SWEN_FD=")) continue;
+        env[kept] = given;
+        kept += 1;
+    }
+    env[kept] = "SWEN_FD=3";
+    for (env[kept + 1 ..]) |*rest| rest.* = null;
+    const place = freePlace() orelse return 0;
+    var ends: [2]c_int = undefined;
+    if (socketpair(UNIX, STREAM, 0, &ends) != 0) return 0;
+    const child = fork();
+    if (child == 0) {
+        // Only the program's own child stays, so nobody has to wait for it.
+        if (fork() != 0) _exit(0);
+        _ = setsid();
+        const nowhere = open("/dev/null", 0);
+        if (nowhere > 0) _ = dup2(nowhere, 0);
+        // As fd 3 it stays open in the program, and nothing else of Swen's does.
+        if (ends[1] == 3) _ = fcntl(3, 2, @as(c_int, 0)) else _ = dup2(ends[1], 3);
+        _ = close_range(4, ~@as(c_uint, 0), 0);
+        var args = [_:null]?[*:0]const u8{file};
+        _ = execve(file, &args, env.ptr);
+        _exit(127);
+    }
+    _ = close(ends[1]);
+    if (child > 0) _ = waitpid(child, null, 0);
+    _ = fcntl(ends[0], 4, @as(c_int, NONBLOCK | 2));
+    if (child < 0 or !seat(place, ends[0])) {
+        _ = close(ends[0]);
+        return 0;
+    }
+    return place.owner;
+}
+
+/// Starts a program that has nothing to do with this one any more, for a launcher.
+/// It is found through PATH, and no shell reads its name.
+pub fn start(program: []const u8) bool {
+    if (program.len == 0 or program.len >= 4096) return false;
+    var path: [4096]u8 = [_]u8{0} ** 4096;
+    @memcpy(path[0..program.len], program);
+    const file: [*:0]const u8 = @ptrCast(&path);
+    const child = fork();
+    if (child == 0) {
+        if (fork() != 0) _exit(0);
+        _ = setsid();
+        _ = close_range(3, ~@as(c_uint, 0), 0);
+        var args = [_:null]?[*:0]const u8{file};
+        _ = execvp(file, &args);
+        _exit(127);
+    }
+    if (child > 0) _ = waitpid(child, null, 0);
+    return child > 0;
 }
 
 fn freePlace() ?*Peer {

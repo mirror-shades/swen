@@ -119,6 +119,7 @@ public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int
         const placed is what == .SetPosition or (what == .SetProperty and (key == "position" or key == "z"))
         if placed then return "an app cannot place itself"
         if what == .SetProperty and key == "clip" then return "an app is always clipped"
+        if what == .SetProperty and key == "hittest" then return "clicks cannot go through an app"
     }
 
     match what {

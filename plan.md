@@ -19,7 +19,7 @@
   wrapping or font choice.
 - Cairo draws on the CPU. [rendering.md](./rendering.md) is the plan for replacing
   it. `src/render/skia_shim.cpp`, from the Zig version, is not built.
-- Presses are found and printed, not delivered to anyone.
+- Apps are not put in a sandbox: [security.md](./security.md).
 - No device scale.
 
 ## Next: speed
@@ -45,8 +45,10 @@
       block, and gone after it.
 - [x] Remove an app's nodes when it disconnects.
 - [x] Limits on nodes and text, for each app and for all together.
-- [ ] Event subscriptions, pointer movement, keyboard and focus (contract.md,
-      sections 4 and 5).
+- [x] Event subscriptions, pointer, keyboard and focus, safe against other apps:
+      [security.md](./security.md).
+- [x] A launcher, compared with rofi: [performance.md](./performance.md).
+- [ ] Start apps in a sandbox.
 - [x] A demo app that links no graphics library.
 
 ## Later

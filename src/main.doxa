@@ -7,6 +7,7 @@ module paint from "./paint.doxa"
 module wire from "./wire.zig"
 import Scene, NONE from "./scene.doxa"
 import Layout from "./layout.doxa"
+import Input from "./input.doxa"
 import file, io, process, time from @std()
 
 const USAGE is "usage: swen <command> [options]
@@ -22,8 +23,12 @@ options:
   --stats       print a line for every frame drawn
   --hz N        draw at most N frames a second (default: as many as the screen
                 shows); 0 draws every change by itself
+  --launcher P  the program that control+alt+space starts
 
-in the window: r reloads the file, escape quits
+in the window, unless an app has the keyboard: r reloads the file, escape quits
+always, and never seen by apps, control+alt and
+  q quits                 tab gives the next app the keyboard
+  r reloads the file      escape takes the keyboard from the app
 "
 
 struct Options {
@@ -33,6 +38,7 @@ struct Options {
     public height :: int,
     public stats :: tetra,
     public hz :: int,
+    public launcher :: string,
 }
 
 function fail(message :: string) {
@@ -49,7 +55,7 @@ function digits(text :: string) returns int {
 }
 
 function readOptions() returns Options {
-    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false, hz is -1 }
+    var o is $Options { command is "", files is [], width is 0, height is 0, stats is false, hz is -1, launcher is "" }
     const args is process.args()
     var i is 1
     while i < @length(args) {
@@ -61,6 +67,10 @@ function readOptions() returns Options {
             const rate is if i < @length(args) then args[i] else ""
             o.hz is digits(rate)
             if o.hz == 0 and rate != "0" then fail("--hz needs a number such as 60")
+        } else if arg == "--launcher" then {
+            i += 1
+            o.launcher is if i < @length(args) then args[i] else ""
+            if @find(o.launcher, "/") < 0 or not file.isFile(o.launcher) then fail("--launcher needs the path of a program")
         } else if arg == "--size" then {
             i += 1
             const size is if i < @length(args) then args[i] else ""
@@ -188,8 +198,9 @@ function runWindow(path :: string, o :: Options) {
 
     # Only holds nodes on their way from one document's block to the next.
     var kept is Scene.new()
+    var input is Input.new(o.launcher)
     while session.leave != .Quit {
-        runDocument(^session, ^kept)
+        runDocument(^session, ^kept, ^input)
     }
     wire.stop()
     host.close()
@@ -199,7 +210,7 @@ function runWindow(path :: string, o :: Options) {
 # moving. The scene lives in this function's arena, so returning frees all of
 # it. This is a function, not a loop body, because a loop keeps its arena's
 # memory for the next turn.
-function runDocument(^session :: Session, ^kept :: Scene) {
+function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
     var scene is Scene.new()
     var layout is Layout.new()
     if session.leave == .Move then {
@@ -216,11 +227,15 @@ function runDocument(^session :: Session, ^kept :: Scene) {
     # When the oldest change not yet drawn came, or 0 without one.
     var waiting_since is 0
     var busy is false
+    # When the pointer's way was last passed on.
+    var followed is 0
 
     # One turn of this loop is one event. Whatever handling it allocates is
     # gone before the next, and with nothing to do it sleeps.
     do {
         const event is host.takeEvent()
+        input.review(^scene, root)
+        if scene.dirty then input.frameApp(^scene, root)
         # Milliseconds until a frame may be drawn, if one is needed.
         var left is 0
         if scene.dirty then {
@@ -229,17 +244,28 @@ function runDocument(^session :: Session, ^kept :: Scene) {
             # What has arrived already goes into the same frame, but an app that
             # never pauses cannot hold it up for more than one period.
             const due is if session.period == 0 then now else if busy then larger(session.drawn, waiting_since) + session.period else session.drawn + session.period
-            # Events need the canvas and the layout as the scene is.
-            if now < due and event == 0 then left is (due - now + 999999) // 1000000
+            # These need the canvas and the layout as the scene is.
+            const exact is event == 2 or event == 3 or event == 4 or event == 6
+            if now < due and not exact then left is (due - now + 999999) // 1000000
         } else waiting_since is 0
         if scene.dirty and left == 0 then {
             draw(^session, ^scene, ^layout, root)
+            input.watch(^scene, ^layout, root)
             waiting_since is 0
         }
 
         if not scene.dirty then {
             # Also for a batch that changed nothing one can see.
             apps.reportShown()
+
+            # At most once a frame, however often the mouse reports.
+            if event == 0 and host.pointerNews() then {
+                const now is time.monotonic()
+                if now >= followed + session.period then {
+                    followed is now
+                    input.follow(^scene, ^layout, root)
+                } else left is (followed + session.period - now + 999999) // 1000000
+            }
 
             # Only here, where the canvas shows the scene as it is, can the next
             # block take the canvas over without drawing.
@@ -252,30 +278,40 @@ function runDocument(^session :: Session, ^kept :: Scene) {
 
         if event == 0 then {
             # Where the display has no connection to wait on, look often instead.
-            var patience is if connection >= 0 then -1 else 8
+            var patience is if connection >= 0 and not host.repeats() then -1 else 8
+            if patience < 0 and input.waits() then patience is 1000
             if left > 0 and (patience < 0 or left < patience) then patience is left
             const were_busy is busy
             busy is apps.attend(^scene, root)
             # Once they pause, the frame may be due sooner than it was.
-            wire.sleep(connection, if busy or were_busy then 0 else patience)
+            wire.sleep(connection, if busy or were_busy or host.holdsEvents() then 0 else patience)
         } else if event == 1 then {
             session.leave is Leave.Quit
             return
         } else if event == 2 then {
-            press(^scene, ^layout)
+            input.press(^scene, ^layout, root)
+        } else if event == 6 then {
+            input.release(^scene, ^layout, root)
         } else if event == 4 then {
             host.presentAll()
         } else if event == 3 then {
             resize(^session, ^scene, host.eventX(), host.eventY())
+        } else if event == 8 then {
+            input.text(^scene, root)
         } else {
+            const command is input.key(^scene, root)
+            if command == .Quit then {
+                session.leave is Leave.Quit
+                return
+            }
             # A file that no longer loads leaves the running scene alone.
-            const wrong is problem(session.path, session.width, session.height)
-            if wrong == "" then {
+            const wrong is if command == .Reload then problem(session.path, session.width, session.height) else ""
+            if command == .Reload and wrong == "" then {
                 session.root is apps.setAside(^scene, root, ^kept)
                 session.leave is Leave.Load
                 return
             }
-            io.eprintln("swen: {wrong}")
+            if wrong != "" then io.eprintln("swen: {wrong}")
         }
     }
 }
@@ -330,12 +366,6 @@ function resize(^session :: Session, ^scene :: Scene, width :: int, height :: in
     session.w is scene.w[desktop]
     session.h is scene.h[desktop]
     openCanvas(session.w, session.h)
-}
-
-# Names what was pressed. Delivering it to the owner is the protocol's job.
-function press(^scene :: Scene, ^layout :: Layout) {
-    const s is layout.hitTest(^scene, @float(host.eventX()), @float(host.eventY()))
-    if s != NONE then @print("press: {scene.kind[s]} #{scene.label(s)} owner {scene.owner[s]}\n")
 }
 
 function main() {

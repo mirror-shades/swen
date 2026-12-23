@@ -2,7 +2,7 @@
 
 How an app in its own process shows a UI through Swen. [contract.md](./contract.md)
 says what the messages mean; this says how they travel, and in what order to build
-it. Steps 1 to 3 are built.
+it. Steps 1 to 3 and 5 are built.
 
 ## Goals
 
@@ -80,8 +80,21 @@ comparison has to count the compositor too.
 - **Pacing.** Swen draws at most one frame for each refresh of the screen, with all that
   has arrived by then. `Shown` tells an app which batch is on the screen, so that it need
   not send more than can be seen.
-- **Events are asked for.** A node lists what it wants, such as `events (press)`. The
-  rest is never sent.
+- **Events are asked for.** A node lists what it wants: `events (press, move, scroll)`,
+  and `keys` on the app itself. The rest is never sent. [security.md](./security.md) says
+  who gets them. An event names the nearest node with an id that listens.
+
+| Event | Details |
+| --- | --- |
+| Pressed, released | x, y, button, modifiers. A release elsewhere names the app itself |
+| Moved | x, y; at most one for each frame |
+| Left | The pointer is no longer over it |
+| Scrolled | x, y, steps right, steps down |
+| Key | Place on the keyboard, meaning, modifiers, and whether let go, pressed or repeated |
+| Typed | Text |
+| Focused | Whether the keyboard is now the app's |
+
+A launched program may get keys before it has opened; they name an empty id.
 
 ## Memory
 
@@ -125,7 +138,8 @@ Not covered: apps that stay within the limits and are slow to draw.
    malformed messages, floods, thousands of connections and apps that take all they can.
 4. **An app row in `-- compare`**, to count both processes. Its 10,000 boxes are 20,001
    nodes, just over what an app may have, so that size needs fewer or a higher limit.
-5. **Input.** Presses first, then movement, scrolling, keyboard and focus.
+5. **Done: input.** Presses, movement, scrolling, keyboard and focus, and a launcher
+   (`src/launcher.doxa`) that needs all of it.
 6. **Wayland apps as nodes**, for the comparison below.
 
 ## The three-way comparison
@@ -139,7 +153,7 @@ draws on the CPU into shared memory, so Swen can host it without the GPU.
 | | Needs |
 | --- | --- |
 | rofi under Hyprland | Nothing |
-| A launcher written for Swen | Step 5: keyboard and focus |
+| A launcher written for Swen | Nothing any more. [performance.md](./performance.md) compares it with rofi on X11 |
 | rofi shown by Swen | Step 6: Swen as a Wayland server, with shared-memory buffers, a keyboard and the layer shell extension |
 
 To compare: CPU per key press in the app and in the compositor, memory, start, and the

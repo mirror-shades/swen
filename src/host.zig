@@ -27,6 +27,23 @@ var shown_w: c_int = 0;
 var shown_h: c_int = 0;
 var event_x: i64 = 0;
 var event_y: i64 = 0;
+/// The mouse button, or the key by its place on the keyboard and by its meaning.
+var event_code: i64 = 0;
+var event_symbol: i64 = 0;
+/// 0 let go, 1 pressed, 2 pressed long enough to repeat.
+var event_state: i64 = 0;
+/// Which modifiers were held at the last key event.
+var event_mods: c_int = 0;
+var event_text: [64]u8 = undefined;
+var event_text_len: usize = 0;
+/// Where the pointer is, whether it moved and how far the wheel turned since
+/// `settlePointer`. A mouse reports up to 1,000 times a second, so only the sum counts.
+var pointer_x: i64 = 0;
+var pointer_y: i64 = 0;
+var pointer_moved = false;
+var wheel_x: f64 = 0;
+var wheel_y: f64 = 0;
+var on_wayland = false;
 
 // ---- canvas
 
@@ -307,6 +324,9 @@ pub fn windowOpen(w: i64, h: i64) bool {
     window = c.SDL_CreateWindow("swen", centered, centered, @intCast(w), @intCast(h), c.SDL_WINDOW_RESIZABLE);
     if (window == null) return false;
     stale_all = true;
+    c.SDL_StartTextInput();
+    const driver = c.SDL_GetCurrentVideoDriver();
+    on_wayland = driver != null and std.mem.eql(u8, std.mem.span(driver), "wayland");
     return c.SDL_GetWindowSurface(window) != null;
 }
 
@@ -376,23 +396,42 @@ pub fn displayConnection() i64 {
     return -1;
 }
 
-/// The next thing that happened that the compositor cares about, or 0. SDL may
-/// have read an event already, so wait only after this has returned 0.
-/// 1 quit, 2 pointer pressed, 3 resized, 4 needs presenting again, 5 reload.
+/// The next thing that happened that the compositor cares about, or 0.
+/// 1 quit, 2 button pressed, 3 resized, 4 needs presenting again, 6 button let go,
+/// 7 key, 8 text. Movement and scrolling only show in `pointerNews`.
 pub fn takeEvent() i64 {
     var e: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&e) != 0) {
         switch (e.type) {
             c.SDL_QUIT => return 1,
-            c.SDL_MOUSEBUTTONDOWN => {
+            c.SDL_MOUSEBUTTONDOWN, c.SDL_MOUSEBUTTONUP => {
                 event_x = e.button.x;
                 event_y = e.button.y;
-                return 2;
+                event_code = e.button.button;
+                pointer_x = event_x;
+                pointer_y = event_y;
+                return if (e.type == c.SDL_MOUSEBUTTONDOWN) 2 else 6;
             },
-            c.SDL_KEYDOWN => switch (e.key.keysym.sym) {
-                c.SDLK_ESCAPE => return 1,
-                c.SDLK_r => return 5,
-                else => {},
+            c.SDL_MOUSEMOTION => {
+                pointer_x = e.motion.x;
+                pointer_y = e.motion.y;
+                pointer_moved = true;
+            },
+            c.SDL_MOUSEWHEEL => {
+                const way: f64 = if (e.wheel.direction == c.SDL_MOUSEWHEEL_FLIPPED) -1 else 1;
+                wheel_x = std.math.clamp(wheel_x + way * wheelSteps(e.wheel.preciseX), -1000, 1000);
+                wheel_y = std.math.clamp(wheel_y - way * wheelSteps(e.wheel.preciseY), -1000, 1000);
+            },
+            c.SDL_KEYDOWN, c.SDL_KEYUP => {
+                event_code = @intCast(e.key.keysym.scancode);
+                event_symbol = e.key.keysym.sym;
+                event_mods = e.key.keysym.mod;
+                event_state = if (e.type == c.SDL_KEYUP) 0 else if (e.key.repeat != 0) 2 else 1;
+                return 7;
+            },
+            c.SDL_TEXTINPUT => {
+                keepText(std.mem.sliceTo(&e.text.text, 0));
+                if (event_text_len > 0) return 8;
             },
             c.SDL_WINDOWEVENT => switch (e.window.event) {
                 c.SDL_WINDOWEVENT_SIZE_CHANGED => {
@@ -407,6 +446,107 @@ pub fn takeEvent() i64 {
         }
     }
     return 0;
+}
+
+fn wheelSteps(v: f32) f64 {
+    return if (std.math.isFinite(v)) v else 0;
+}
+
+/// Keeps typed text if it is UTF-8, and leaves out control characters: Enter and
+/// the like are keys, and nothing else has a reason to be in there.
+fn keepText(raw: []const u8) void {
+    event_text_len = 0;
+    const view = std.unicode.Utf8View.init(raw) catch return;
+    var all = view.iterator();
+    while (all.nextCodepointSlice()) |part| {
+        const point = std.unicode.utf8Decode(part) catch return;
+        if (point < 0x20 or (point >= 0x7f and point < 0xa0)) continue;
+        if (event_text_len + part.len > event_text.len) return;
+        @memcpy(event_text[event_text_len..][0..part.len], part);
+        event_text_len += part.len;
+    }
+}
+
+pub fn eventText() []const u8 {
+    return event_text[0..event_text_len];
+}
+
+pub fn eventCode() i64 {
+    return event_code;
+}
+
+pub fn eventSymbol() i64 {
+    return event_symbol;
+}
+
+pub fn eventState() i64 {
+    return event_state;
+}
+
+/// The keys held with others: 1 shift, 2 control, 4 alt, 8 super, added up. As they
+/// were at the event that was taken last: SDL's own answer is about the latest it
+/// has read, and would let a shortcut that was tapped quickly pass for a plain key.
+pub fn modifiers() i64 {
+    const m = event_mods;
+    var sum: i64 = 0;
+    if (m & c.KMOD_SHIFT != 0) sum += 1;
+    if (m & c.KMOD_CTRL != 0) sum += 2;
+    if (m & c.KMOD_ALT != 0) sum += 4;
+    if (m & c.KMOD_GUI != 0) sum += 8;
+    return sum;
+}
+
+pub fn pointerNews() bool {
+    return pointer_moved or wheel_x != 0 or wheel_y != 0;
+}
+
+pub fn pointerMoved() bool {
+    return pointer_moved;
+}
+
+pub fn pointerX() i64 {
+    return pointer_x;
+}
+
+pub fn pointerY() i64 {
+    return pointer_y;
+}
+
+/// Steps of the wheel, positive to the right and down.
+pub fn wheelX() f64 {
+    return wheel_x;
+}
+
+pub fn wheelY() f64 {
+    return wheel_y;
+}
+
+pub fn settlePointer() void {
+    pointer_moved = false;
+    wheel_x = 0;
+    wheel_y = 0;
+}
+
+extern "c" fn XEventsQueued(*anyopaque, c_int) c_int;
+
+/// Whether an event has been read from the display's connection and not been taken:
+/// `poll` would not see it. Presenting reads them along the way, and SDL says once
+/// in a while that there are none only to end a round of asking.
+pub fn holdsEvents() bool {
+    if (c.SDL_PeepEvents(null, 0, c.SDL_PEEKEVENT, c.SDL_FIRSTEVENT, c.SDL_LASTEVENT) > 0) return true;
+    var info: c.SDL_SysWMinfo = undefined;
+    info.version = .{ .major = c.SDL_MAJOR_VERSION, .minor = c.SDL_MINOR_VERSION, .patch = c.SDL_PATCHLEVEL };
+    if (c.SDL_GetWindowWMInfo(window, &info) == 0 or info.subsystem != c.SDL_SYSWM_X11) return false;
+    return XEventsQueued(@ptrCast(info.info.x11.display orelse return false), 0) > 0;
+}
+
+/// Whether a key is held that SDL repeats by its own clock, unseen by `poll`.
+pub fn repeats() bool {
+    if (!on_wayland) return false;
+    var n: c_int = 0;
+    const keys = c.SDL_GetKeyboardState(&n) orelse return false;
+    for (keys[0..@intCast(n)]) |k| if (k != 0) return true;
+    return false;
 }
 
 pub fn eventX() i64 {

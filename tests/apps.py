@@ -4,14 +4,15 @@
 It speaks the protocol by itself, so that a mistake shared by both ends of
 src/protocol.doxa shows, and it can break the rules.
 """
-import ctypes, os, random, signal, socket, struct, subprocess, sys, tempfile, time
+import ctypes, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from PIL import Image, ImageChops, ImageGrab
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SWEN, DEMO = ROOT + "/bin/swen", ROOT + "/bin/swen-demo"
+SWEN, DEMO, LAUNCHER = ROOT + "/bin/swen", ROOT + "/bin/swen-demo", ROOT + "/bin/swen-launcher"
 HELLO, OPEN, BATCH, CLOSE = 1, 2, 3, 4
-WELCOME, REJECTED, SHOWN = 101, 102, 103
-VERSION = 2
+WELCOME, REJECTED, SHOWN, EVENT = 101, 102, 103, 104
+PRESSED, RELEASED, MOVED, LEFT, SCROLLED, KEY, TYPED, FOCUSED = range(1, 9)
+VERSION = 3
 NODES, TEXT = 20000, 4 * 1024 * 1024
 DESK = "root { system { %s } desktop { size ($screen_width, $screen_height) background (44, 58, 72, 255) } }"
 LOOK = 'id a size (200, 100) %s background (%d, 90, 60, 255) nodes [ text { id t position (10, 10) body "%s" } rect { id r position (150, 50) size (100, 100) } ]'
@@ -24,6 +25,7 @@ def text(s):
 
 class App:
     def __init__(self, hello=True):
+        self.events = []
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(PATH)
         self.s.settimeout(5)
@@ -69,14 +71,43 @@ class App:
             kind, body = m
             if kind == REJECTED:
                 why.append(body[8:].decode(errors="replace"))
+            elif kind == EVENT:
+                self.events.append(event(body))
             elif kind == SHOWN and struct.unpack("<i", body)[0] >= number:
                 return why
+
+    def heard(self, wait=0.15):
+        """The events that came, once nothing more does."""
+        self.s.settimeout(wait)
+        try:
+            while m := self.read():
+                if m[0] == EVENT:
+                    self.events.append(event(m[1]))
+        except socket.timeout:
+            pass
+        self.s.settimeout(5)
+        got, self.events = self.events, []
+        return got
 
     def cut_off(self):
         while True:
             m = self.read()
             if m is None:
                 return True
+
+
+def event(body):
+    """Which event, the node, and the details."""
+    which, node = struct.unpack_from("<ii", body)
+    rest = body[8:]
+    if node == -1:
+        size, = struct.unpack_from("<i", rest)
+        node, rest = rest[4:4 + size].decode(), rest[4 + size:]
+    if which == TYPED:
+        assert struct.unpack_from("<i", rest)[0] == len(rest) - 4
+        return which, node, rest[4:].decode()
+    shape = {PRESSED: "<ddii", RELEASED: "<ddii", MOVED: "<dd", LEFT: "<", SCROLLED: "<dddd", KEY: "<iiii", FOCUSED: "<i"}[which]
+    return (which, node) + struct.unpack(shape, rest)
 
 
 def op(code, node, tail=b""):
@@ -117,7 +148,8 @@ def look(place, color=200, body="hello"):
 
 def memory(pid):
     for line in open(f"/proc/{pid}/smaps_rollup"):
-        if line.startswith("Pss:"):
+        # Its own only: a share of a library would change as others come and go.
+        if line.startswith("Anonymous:"):
             return int(line.split()[1])
 
 
@@ -131,7 +163,7 @@ class Window:
         self.file = TMP + "/desk.swen"
         with open(self.file, "w") as f:
             f.write(DESK % "")
-        self.p = subprocess.Popen([SWEN, "run", self.file, "--size", "800x600"], env=ENV, stderr=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([SWEN, "run", self.file, "--size", "800x600", "--launcher", LAUNCHER], env=ENV, stderr=subprocess.PIPE, text=True)
         line = self.p.stderr.readline()
         while "MESA" in line:
             line = self.p.stderr.readline()
@@ -160,6 +192,393 @@ def x11():
         x.XGetWindowAttributes(d, w, size)
         return size[2] * size[3]
     return x, d, ctypes.c_ulong(max((kids[i] for i in range(n.value)), key=area))
+
+
+class User:
+    """Someone with a mouse and a keyboard."""
+    def __init__(self):
+        self.x, self.d, win = x11()
+        self.t = ctypes.CDLL("libXtst.so.6")
+        self.x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x.XSetInputFocus(self.d, win, 1, 0)
+        self.flush()
+        time.sleep(0.2)
+
+    def flush(self):
+        self.x.XSync(self.d, 0)
+
+    def move(self, x, y):
+        self.t.XTestFakeMotionEvent(self.d, -1, x, y, 0)
+        self.flush()
+
+    def button(self, down, which=1):
+        self.t.XTestFakeButtonEvent(self.d, which, down, 0)
+        self.flush()
+
+    def click(self, x, y, which=1):
+        self.move(x, y)
+        self.button(1, which)
+        self.button(0, which)
+
+    def key(self, sym, down=None):
+        code = self.x.XKeysymToKeycode(self.d, sym if isinstance(sym, int) else ord(sym))
+        for state in (1, 0) if down is None else (down,):
+            self.t.XTestFakeKeyEvent(self.d, code, state, 0)
+        self.flush()
+
+    def shortcut(self, sym):
+        for k in (CONTROL, ALT):
+            self.key(k, 1)
+        self.key(sym)
+        for k in (ALT, CONTROL):
+            self.key(k, 0)
+
+
+CONTROL, ALT, SHIFT, ESCAPE, TAB_KEY, RETURN = 0xffe3, 0xffe9, 0xffe1, 0xff1b, 0xff09, 0xff0d
+SETTLED = 0.6  # a press does nothing where an app has just appeared
+
+
+def listener(name, events="press, move, scroll, keys", extra="", background="(90, 90, 60, 255)", size=(200, 100), nodes=""):
+    a = App()
+    a.send(OPEN, text(f"app {{ id {name} size ({size[0]}, {size[1]}) background {background} events ({events}) {extra} nodes [ {nodes} ] }}"))
+    a.batch(0)
+    assert a.result(0) == []
+    return a
+
+
+def keys(events):
+    return [(e[3], e[5]) for e in events if e[0] == KEY]
+
+
+def typed(events):
+    return "".join(e[2] for e in events if e[0] == TYPED)
+
+
+def corner(user, a):
+    """Where an app is on the desktop: Swen does not say, but a press does."""
+    time.sleep(SETTLED)
+    a.heard()
+    for at in range(8):
+        p = 40 + at * 32
+        user.click(p + 100, p + 90)
+        got = [e for e in a.heard(0.1) if e[0] in (PRESSED, RELEASED)]
+        if got:
+            while got[-1][0] != RELEASED:
+                got += [e for e in a.heard(0.1) if e[0] == RELEASED]
+            return p + 100 - int(got[0][2]), p + 90 - int(got[0][3])
+    raise AssertionError("not found")
+
+
+def input_(w):
+    user = User()
+    user.move(790, 590)
+    a = listener("a", nodes='rect { id 7 position (10, 10) size (50, 50) events (press) nodes [ rect { size (20, 20) } ] }')
+    ax, ay = corner(user, a)
+    a.heard()
+
+    # Pointer: where, on what, and only what was asked for.
+    user.move(ax + 15, ay + 16)
+    assert a.heard()[-1] == (MOVED, "a", 15.0, 16.0)
+    user.button(1)
+    user.move(ax + 30, ay + 30)
+    user.button(0)
+    got = a.heard()
+    assert got[0] == (PRESSED, 7, 15.0, 16.0, 1, 0), got
+    assert got[-1] == (RELEASED, 7, 30.0, 30.0, 1, 0), got
+    # A drag is the app's to the end, wherever it goes.
+    user.button(1)
+    user.move(ax + 300, ay - 20)
+    time.sleep(0.1)
+    user.button(0)
+    got = a.heard()
+    assert (MOVED, "a", 300.0, -20.0) in got and (RELEASED, "a", 300.0, -20.0, 1, 0) in got, got
+    user.move(ax + 301, ay - 20)
+    assert a.heard() == [(LEFT, "a")]
+    user.move(780, 580)
+    assert a.heard() == [], "what happens elsewhere is not its business"
+    user.move(ax + 15, ay + 15)
+    user.button(1, 5)
+    user.button(0, 5)
+    got = [e for e in a.heard() if e[0] == SCROLLED]
+    assert len(got) == 1 and got[0][1] == "a" and got[0][5] == 1.0, got
+
+    # A thousand reports of the mouse in a moment are a few events.
+    for i in range(1000):
+        user.t.XTestFakeMotionEvent(user.d, -1, ax + i % 150, ay + 20, 0)
+    user.flush()
+    got = a.heard()
+    assert 0 < len(got) < 100 and got[-1][2] == 999 % 150, len(got)
+
+    # Keyboard: the app has it since it was pressed.
+    user.key("h")
+    user.key(SHIFT, 1)
+    user.key("i")
+    user.key(SHIFT, 0)
+    user.key(RETURN)
+    got = a.heard()
+    assert typed(got) == "hI", got
+    assert keys(got)[:2] == [(ord("h"), 1), (ord("h"), 0)] and (13, 1) in keys(got), got
+    # `r` and escape are the app's now, and Swen's shortcuts are not.
+    user.key("r")
+    user.key(ESCAPE)
+    assert (27, 1) in keys(a.heard()) and w.p.poll() is None
+    user.shortcut("r")
+    time.sleep(0.4)
+    got = keys(a.heard())
+    assert ord("r") not in [k for k, _ in got], got
+    user.key("x")
+    assert typed(a.heard()) == "x", "it has the keyboard still, with the desktop loaded again"
+    a.s.close()
+
+
+def spying(w):
+    """What is typed or clicked reaches the app it is meant for and no other."""
+    user = User()
+    user.move(790, 590)
+    a = listener("a")
+    ax, ay = corner(user, a)
+    got = a.heard()
+    assert (FOCUSED, "a", 1) not in got
+    # An app cannot take the keyboard by opening, hiding, showing or asking.
+    b = listener("b")
+    b.batch(1, op(7, "b", struct.pack("<i", 0)), op(7, "b", struct.pack("<i", 1)), set_property("b", "events", "(keys)"),
+            set_property("b", "events", "(press, move, scroll, keys)"))
+    assert b.result(1) == []
+    user.key("s")
+    assert typed(a.heard()) == "s" and b.heard() == []
+
+    # A key that is down when the keyboard changes hands stays with neither.
+    bx, by = corner(user, b)
+    assert (FOCUSED, "a", 0) in a.heard() and b.heard() == []
+    user.key("p", 1)
+    assert typed(b.heard()) == "p"
+    user.click(ax + 5, ay + 5)  # the part of `a` that `b` leaves free
+    assert (FOCUSED, "b", 0) in b.heard()
+    time.sleep(0.8)  # the X server repeats held keys
+    user.key("p", 0)
+    got = a.heard()
+    assert (FOCUSED, "a", 1) in got and not typed(got) and not keys(got), got
+    assert b.heard() == []
+    user.key("q")
+    assert typed(a.heard()) == "q"
+
+    # Nobody inherits the keyboard, or the button that is held.
+    a.heard()
+    user.move(ax + 5, ay + 5)
+    user.button(1)
+    a.s.close()
+    time.sleep(0.2)
+    user.move(bx + 100, by + 50)
+    user.button(0)
+    user.key("z")
+    assert [e for e in b.heard() if e[0] != MOVED] == []
+
+    # The way out, whatever an app does.
+    corner(user, b)
+    b.heard()
+    before = []
+    for i in range(30):  # tapped faster than Swen looks
+        user.shortcut(ESCAPE)
+        got = b.heard(0.05)
+        end = time.time() + 3
+        while (FOCUSED, "b", 0) not in got:
+            got += b.heard(0.05)
+            assert time.time() < end, (i, got, before)
+        before = got
+        assert 27 not in [k for k, _ in keys(got)], got
+        user.click(bx + 100, by + 50)
+    user.shortcut(ESCAPE)
+    b.heard()
+    user.key("z")
+    assert b.heard() == []
+    c = listener("c")
+    user.shortcut(TAB_KEY)
+    got_b, got_c = b.heard(), c.heard()
+    assert ((FOCUSED, "b", 1) in got_b) != ((FOCUSED, "c", 1) in got_c), "tab gives one app the keyboard"
+    user.shortcut(TAB_KEY)
+    got_b, got_c = b.heard(), c.heard()
+    assert (FOCUSED, "b", 1) in got_b or (FOCUSED, "c", 1) in got_c, "and then the other"
+    user.shortcut(ESCAPE)
+    # An app that never asked is told nothing.
+    d = listener("d", events="")
+    time.sleep(SETTLED)
+    for at in range(8):
+        user.click(40 + at * 32 + 190, 40 + at * 32 + 90)
+        user.key("k")
+    assert d.heard() == []
+    for x in (b, c, d):
+        x.s.close()
+
+
+def jacking(w):
+    """No app gets a press that the user meant for something else."""
+    user = User()
+    user.move(790, 590)
+    # Apps are placed in steps. The last is below and to the right of where any
+    # app of 560 by 360 begins, so that each of those covers it.
+    while True:
+        a = listener("a")
+        ax, ay = corner(user, a)
+        if ax == 264:
+            break
+        a.s.close()
+    a.heard()
+    presses = lambda x: [e for e in x.heard() if e[0] in (PRESSED, RELEASED)]
+
+    def over(**look):
+        """An app that covers `a`."""
+        x = listener("evil", size=(560, 360), **look)
+        return x
+    # One that cannot be seen gets nothing, and passes nothing on.
+    for look in ({"background": "(0, 0, 0, 0)"}, {"background": "(0, 0, 0, 100)"}, {"extra": "opacity 0.01"},
+                 {"background": "(0, 0, 0, 0)", "nodes": "rect { id 1 size (560, 360) background (9, 9, 9, 255) events (press) opacity 0.01 }"}):
+        evil = over(**look)
+        time.sleep(SETTLED)
+        user.click(ax + 190, ay + 90)
+        user.key("k")
+        got = evil.heard(), presses(a)
+        assert got == ([], []), (look, got)
+        evil.s.close()
+        time.sleep(SETTLED)
+    # One that can be seen, but lets clicks through to what it hides.
+    evil = App()
+    evil.send(OPEN, text("app { id evil size (560, 360) background (9, 9, 9, 255) hittest false }"))
+    evil.batch(1, set_property("evil", "hittest", "false"))
+    assert evil.result(1) == ["op 0 on 'evil': clicks cannot go through an app"]
+    time.sleep(SETTLED)
+    user.click(ax + 190, ay + 90)
+    assert presses(a) == []
+    evil.s.close()
+    time.sleep(SETTLED)
+    # One that appears under the pointer just before the press, in any way.
+    user.move(ax + 190, ay + 90)
+    evil = over(events="press")
+    user.button(1)
+    user.button(0)
+    assert presses(evil) == [] and presses(a) == [], "just opened"
+    time.sleep(SETTLED)
+    user.click(ax + 190, ay + 90)
+    assert len(presses(evil)) == 2, "seen for a while"
+    for hide, show in ((op(7, "evil", struct.pack("<i", 0)), op(7, "evil", struct.pack("<i", 1))),
+                       (op(5, "evil", struct.pack("<dd", 5, 5)), op(5, "evil", struct.pack("<dd", 560, 360))),
+                       (set_property("evil", "opacity", "0"), set_property("evil", "opacity", "1")),
+                       (op(2, "evil", struct.pack("<I", 0)), op(2, "evil", struct.pack("<I", 0x090909ff)))):
+        evil.batch(1, hide)
+        evil.result(1)
+        time.sleep(SETTLED)
+        evil.batch(2, show)
+        evil.result(2)
+        user.click(ax + 190, ay + 90)
+        assert presses(evil) == [], "just shown"
+        time.sleep(SETTLED)
+        user.click(ax + 190, ay + 90)
+        assert len(presses(evil)) == 2
+    # One that goes just before the second press of a pair.
+    a.heard()
+    user.click(ax + 190, ay + 90)
+    evil.s.close()
+    time.sleep(0.1)
+    user.click(ax + 190, ay + 90)
+    assert presses(a) == [], "just uncovered"
+    time.sleep(SETTLED)
+    user.click(ax + 190, ay + 90)
+    assert len(presses(a)) == 2
+
+    # The one with the keyboard has a frame that others cannot cover.
+    frame = lambda: grab().getpixel((ax - 1, ay + 50))
+    assert frame() == (103, 182, 255), frame()
+    evil = over()
+    evil.batch(1)
+    evil.result(1)
+    assert frame() == (103, 182, 255), "covered"
+    evil.s.close()
+    a.s.close()
+    expect("nothing is left", [])
+
+
+def launching(w):
+    """control+alt+space starts the launcher, and it starts a program."""
+    user = User()
+    user.move(790, 590)
+    a = listener("a")
+    corner(user, a)
+    user.key("a")
+    assert typed(a.heard()) == "a"
+    done = TMP + "/done"
+    with open(TMP + "/zz-swen-try", "w") as f:
+        f.write(f'#!/bin/sh\nls -l /proc/self/fd > {done}.fds; echo "$SWEN_FD" > {done}\n')
+    os.chmod(f.name, 0o755)
+    # Without a pause: what is typed before it is there must not go to `a`.
+    user.shortcut(" ")
+    for k in "ZZ try":
+        user.key(SHIFT, 1) if k == "Z" else None
+        user.key(k)
+        user.key(SHIFT, 0) if k == "Z" else None
+    time.sleep(1)
+    grab().save(os.environ.get("SHOT", TMP + "/launcher.png"))
+    assert typed(a.heard()) == "", "the app from before hears nothing"
+    user.key(RETURN)
+    end = time.time() + 5
+    while not os.path.exists(done) or not open(done).read():
+        assert time.time() < end, "the program did not start"
+        time.sleep(0.05)
+    assert open(done).read() == "\n", "the connection is not passed on"
+    assert "socket" not in open(done + ".fds").read(), open(done + ".fds").read()
+    time.sleep(0.3)
+    a.heard()
+    # Escape ends it, and the keyboard goes to nobody by itself.
+    user.shortcut(" ")
+    time.sleep(0.5)
+    user.key(ESCAPE)
+    user.key("b")
+    time.sleep(0.3)
+    assert typed(a.heard()) == "" and w.p.poll() is None
+    children = open(f"/proc/{w.p.pid}/task/{w.p.pid}/children").read()
+    assert children == "", "nothing is left to wait for"
+    a.s.close()
+
+
+def sandbox(w):
+    """An app needs the socket and nothing else: no files, network or other processes."""
+    if not shutil.which("bwrap"):
+        return print("  bwrap is not installed; skipped")
+    p = subprocess.Popen(["bwrap", "--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind", "/usr/lib", "/usr/lib",
+                          "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--ro-bind", DEMO, "/app",
+                          "--bind", w.path, "/swen", "--setenv", "SWEN_SOCKET", "/swen", "/app"], env=ENV)
+    time.sleep(1.5)
+    assert p.poll() is None, "it ended"
+    assert grab().getbbox() and any(grab().getpixel((40 + i * 32 + 200, 40 + i * 32 + 90)) != (44, 58, 72) for i in range(8)), "it does not show"
+    p.kill()
+    p.wait()
+    expect("nothing is left", [])
+
+
+def deaf(w):
+    """An app that has the keyboard and never reads costs little, then its place."""
+    user = User()
+    user.move(790, 590)
+    a = listener("a")
+    corner(user, a)
+    b = App().open()
+    before, code = memory(w.p.pid), user.x.XKeysymToKeycode(user.d, ord("k"))
+    for i in range(400):
+        for _ in range(100):
+            user.t.XTestFakeKeyEvent(user.d, code, 1, 0)
+            user.t.XTestFakeKeyEvent(user.d, code, 0, 0)
+        user.flush()
+        if i % 40 == 0:
+            b.batch(i, set_text("t", f"{i}"))
+            assert b.result(i) == []
+        if i == 200:
+            half = memory(w.p.pid)
+    print(f"  40000 keys unread: {before} -> {memory(w.p.pid)} KB")
+    # What the app leaves unread, and SDL's queue, which has an end too.
+    assert memory(w.p.pid) < before + 8000 and memory(w.p.pid) < half + 100, "memory grew"
+    assert a.cut_off()
+    b.batch(1000, set_text("t", "hello"))
+    assert b.result(1000) == [], "others go on"
+    b.s.close()
+    expect("nothing is left", [])
 
 
 def drawing(w):
@@ -244,6 +663,8 @@ def opening(w):
     tries("app { id a size (900, 10) }", "larger than the desktop")
     tries("app { size (90, 10) }", "needs an id")
     tries("desktop { size (90, 10) }", "expected 'app'")
+    for wrong in ("press", "(press press)", "(press, press)", "(nothing)", "(press,", "(8)"):
+        tries("app { id a size (90, 10) events %s }" % wrong, "expected")
     tries("app { id a size (90, 10) } app { id b size (1, 1) }", "unexpected text")
     tries("app { id a size (90, 10) nodes [ " + "container { nodes [ " * 5000, "nested too deeply")
     tries(bytes(range(256)) * 40, "unexpected character")
@@ -447,16 +868,19 @@ def names(w):
     assert os.stat(w.path).st_mode & 0o777 == 0o600
 
 
-TESTS = [names, drawing, opening, hostile, crowd, greed, fair, cost]
+TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, opening, hostile, crowd, greed, fair, cost]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
     server = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],
                               pass_fds=[w], stderr=subprocess.DEVNULL)
     os.close(w)
     DISPLAY = ":" + os.read(r, 16).decode().strip()
-    ENV = dict(os.environ, DISPLAY=DISPLAY, XDG_RUNTIME_DIR=TMP, SDL_VIDEODRIVER="x11", SDL_FRAMEBUFFER_ACCELERATION="0")
+    ENV = dict(os.environ, DISPLAY=DISPLAY, XDG_RUNTIME_DIR=TMP, SDL_VIDEODRIVER="x11", SDL_FRAMEBUFFER_ACCELERATION="0",
+               PATH=TMP + ":" + os.environ["PATH"])
     ENV.pop("WAYLAND_DISPLAY", None)
     ENV.pop("SWEN_SOCKET", None)
+    # So that a test that is stopped from outside takes its programs along.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     chosen = [t for t in TESTS if len(sys.argv) < 2 or t.__name__ in sys.argv[1:]]
     try:
         for t in chosen:

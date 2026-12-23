@@ -6,7 +6,7 @@
 # Errors are strings, "line:column: what is wrong"; "" means success. After
 # the first error the parser stops consuming, so every loop ends.
 
-import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_NUMBER, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT from "./scene.doxa"
+import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_NUMBER, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT, PRESS, MOVE, SCROLL, KEYS from "./scene.doxa"
 
 enum Tok { Word, Number, Str, Symbol, End }
 
@@ -91,6 +91,10 @@ public function setProperty(^scene :: Scene, s :: int, name :: string, value :: 
     if not known then return "unknown property '{name}' for this kind of node"
     if not parser.atEnd() then return "unexpected text after the value of '{name}'"
     return ""
+}
+
+function larger(a :: int, b :: int) returns int {
+    return if a > b then a else b
 }
 
 struct Parser {
@@ -233,6 +237,29 @@ struct Parser {
         return false
     }
 
+    # "(press, keys)": what a node asks to be told. "()" is nothing.
+    method wishes() returns int {
+        const names is ["press", "move", "scroll", "keys"]
+        const values is [PRESS, MOVE, SCROLL, KEYS]
+        var sum is 0
+        this.expect("(")
+        while not this.closes(")") {
+            const start is this.pos
+            const name is this.word()
+            var value is 0
+            each known at i in names {
+                if known == name then value is values[i]
+            }
+            if value == 0 or sum // larger(value, 1) % 2 == 1 then {
+                this.pos is start
+                this.fail("expected press, move, scroll or keys, each once")
+            }
+            sum += value
+            if not this.isSymbol(")") then this.expect(",")
+        }
+        return sum
+    }
+
     # A whole number from 0 to MAX_NUMBER.
     method numberId() returns int {
         const text is this.tokens[this.pos].text
@@ -344,6 +371,8 @@ struct Parser {
         scene.insert(root, s, -1)
         this.members(^scene, s, owner, 0)
         scene.setClip(s, true)
+        # A click must not go through an app to what it hides.
+        scene.setHittable(s, true)
         if this.error == "" then {
             const what is if owner == DESKTOP then "desktop" else "app"
             if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then {
@@ -465,6 +494,9 @@ struct Parser {
         } else if name == "hittest" then {
             const v is this.boolean()
             if this.error == "" then scene.setHittable(s, v)
+        } else if name == "events" then {
+            const v is this.wishes()
+            if this.error == "" then scene.setWants(s, v)
         } else if name == "size" and boxed then {
             const v is this.numbers(2)
             if this.error == "" and (v[0] < 0.0 or v[1] < 0.0) then {
