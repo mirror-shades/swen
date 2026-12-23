@@ -39,8 +39,26 @@ things to get right:
   may have read it from the connection by then, and `poll` would not see it.
 - SDL repeats held keys on Wayland by its own timer, so `poll` needs a short time
   limit while a key is down.
-- It is not tested on Wayland yet. Where SDL gives no connection to wait on, Swen
-  looks for messages every 8 ms instead, which costs a little when idle.
+- Where SDL gives no connection to wait on, Swen looks for messages every 8 ms
+  instead, which costs a little when idle.
+
+It works on Wayland too: in a window under Hyprland, waiting cost under 0.1 ms of CPU
+a second.
+
+**Showing the picture on Wayland.** SDL always uses the GPU there; it has no other way.
+A scratch version of Swen gave Wayland its pictures in shared memory instead, and
+marked only the changed part. For 300 one-word changes from an app, about 60 a second,
+one run each:
+
+| CPU per change | Swen | Hyprland | Both |
+| --- | --- | --- | --- |
+| SDL, with the GPU | 1.4 ms | 1.0 ms | 2.4 ms |
+| Shared memory | 0.7 ms | 5.0 ms | 5.7 ms |
+
+Shared memory halved Swen's share and cost the whole system more, so SDL stays. Swen
+also took 37 MB instead of 66 MB with it. Why Hyprland pays so much is not known; it
+may copy the whole buffer each time. It matters for rofi, which draws the same way: a
+comparison has to count the compositor too.
 
 ## Messages
 
@@ -75,15 +93,26 @@ things to get right:
 
 The table holds app numbers and never slots, because slots change when a scene moves.
 
-## Limits per app
+## Limits
 
-First guesses, to adjust after measuring: 32 apps, 20,000 nodes, 4 MB of text and
-1 MB per message. An op over a limit is rejected. A malformed message, or an app that
-stops reading until its buffer is full, ends that connection. Pointer movement is
-merged rather than queued.
+| | For each app | For all together |
+| --- | --- | --- |
+| Nodes | 20,000 | 200,000 |
+| Text, ids included | 4 MB | 64 MB |
+| Connections | | 256 |
+| One message | 1 MB | |
+| Messages an app leaves unread | 1 MB | |
 
-Not enforced yet, but for the number of apps, the size of a message, and cutting off
-an app that does not read.
+- An op that would pass a limit on nodes or text is rejected, and the rest of its
+  batch still applies. `Welcome` tells an app its limits.
+- A malformed message, or too much left unread, ends the connection.
+- What a `.swen` file holds is the user's own and is not limited.
+
+Wayland itself allows 4 KB unread. GNOME and KDE raised that to 1 MB, because apps that
+stalled for a few milliseconds were cut off. Android limits its layers in total, since
+leaks in apps used to bring its compositor down.
+
+Not covered: apps that stay within the limits and are slow to draw.
 
 ## Order of work
 

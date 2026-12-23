@@ -48,4 +48,8 @@
 - [ ] Animations the compositor runs itself, on a frame clock.
 - [ ] Shaped, wrapped and editable text.
 - [ ] Images.
-- [ ] Wayland surfaces as nodes, and running on the hardware without SDL.
+- [ ] Wayland surfaces as nodes.
+- [ ] Running on the hardware without SDL: drawn on the CPU into plain screen memory,
+      only the changed part. The GPU is started when the first window hands over a GPU
+      picture, or if large constant changes turn out to need it, and is stopped a while
+      after the last. Memory, power and the time to start it are to be measured.
