@@ -33,7 +33,8 @@
 - [x] Skip the layout for nodes that only change color.
 - [x] Write changes straight into the message, and apply them while reading it.
 - [x] Race against Qt again on a quiet machine, now that bulk changes are cheaper.
-- [ ] Halve the memory of large scenes: [memory.md](./memory.md).
+- [x] Halve the memory of large scenes: [memory.md](./memory.md).
+- [ ] Get close to the least the work can cost: [efficiency.md](./efficiency.md).
 
 ## Next: apps
 

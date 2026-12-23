@@ -8,6 +8,10 @@ A **strip** is a run of pixels four high and any width that holds the edge of a
 shape. Only edges store coverage. Solid insides are plain rectangles, and empty
 areas cost nothing.
 
+**Newer measurements change the order.** Rounded boxes and text get faster by keeping what
+was drawn, without strips, which are now only meant for `path` nodes.
+[efficiency.md](./efficiency.md) has the figures and comes first.
+
 ## Where the time goes
 
 Measured 2026-12-22 on an i7-7500U with `doxa run build.doxa -- bench`. Each scene
@@ -67,7 +71,8 @@ Geometry suits Doxa: lines, tiles and strips are arrays of numbers that die with
 the frame. Pixels do not, because Doxa has no SIMD, threads or 32-bit floats. Arrays
 of numbers are lent to Zig without a copy, so one call can hand over a whole batch.
 
-- [ ] **Trial first.** Draw the rounded-box scene with strips. Carry on only if it
+- [ ] **Trial first**, now with icons: kept corners already do rounded boxes for less.
+      Before: draw the rounded-box scene with strips. Carry on only if it
       takes 4.5 ms or less, half of Cairo's time. If the Doxa half is what is slow,
       try the same steps in Zig before giving up.
 - [ ] **Batch the drawing calls.** `host.zig` draws each call at once today. Strips
