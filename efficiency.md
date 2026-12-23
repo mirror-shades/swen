@@ -2,8 +2,8 @@
 
 Being ahead of Qt is not the measure any more. This compares Swen with the least that the
 same work can cost, and plans the way there. Everything here was measured on 2026-12-23,
-most of it with trials in a copy of Swen. **Steps 1 and 2 are built since;** "today" below
-is from before them.
+most of it with trials in a copy of Swen. **Steps 1 to 3 are built since;** "today"
+below is from before them.
 
 ## How far off Swen is
 
@@ -123,12 +123,24 @@ Now they hold 8 times the canvas, and beyond that only lose their edge or their 
 
 ### 3. Read markup without making strings
 
-Loading takes 610 instructions for each byte of markup, as every word, bracket and digit
-becomes a string in a struct that is copied. Every row an app adds goes the same way.
+Built. Loading took 610 instructions for each byte of markup, as every word, bracket and digit
+became a string in a struct that was copied, in a list of all of them. Now `scan.zig` stands
+at one word at a time, and the parser in Doxa gets numbers. Lines and columns are only counted
+for a mistake.
 
-- [ ] *Trial:* the text is taken apart in Zig, and the parser in Doxa sees numbers. Loading
-      5,000 boxes takes 59% of the instructions, and 42% with the change in Doxa of step 5.
-      Replacing 20 rows takes 60%. All tests pass, the wording of errors included.
+| | Before | Now | Qt Widgets |
+| --- | --- | --- | --- |
+| Start with 5,000 boxes, CPU | 143 ms | **59 ms** | 127 ms |
+| The same, million instructions | 673 | 260 | |
+| 20 rows replaced, 500 boxes | 0.49 ms | **0.24 ms** | 1.8 ms |
+| The same, thousand instructions | 2,749 | 1,022 | |
+
+The start with 500 boxes went from 50 to 42 ms (14 turns each), where Qt takes 42 to 51. Most of
+what is left does not depend on the number of boxes (step 6).
+
+- [x] Take the text apart in Zig.
+- [x] 5,000 damaged files give the same scene or the same error as before. With several
+      mistakes in a file, the first one is named now; it used to be the first misspelled one.
 
 ### 4. Scroll and move windows without drawing again
 

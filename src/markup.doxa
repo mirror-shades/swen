@@ -1,23 +1,71 @@
 # Reads `.swen` markup straight into a scene.
 #
-# Tokens and parser belong to the call that reads the file: when it returns,
-# they are gone, and only what was written into the scene remains.
+# scan.zig takes the text apart and hands out words, signs and numbers one at a
+# time; what they mean is decided here. Nothing is kept between the two but the
+# place in the text, and only what was written into the scene remains.
 #
 # Errors are strings, "line:column: what is wrong"; "" means success. After
-# the first error the parser stops consuming, so every loop ends.
+# the first error every list has ended, so every loop does too.
 
-import Scene, Kind, NONE, DESKTOP, rgba, inRange, MAX_NUMBER, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, SCREEN_WIDTH, SCREEN_HEIGHT, PRESS, MOVE, SCROLL, KEYS from "./scene.doxa"
-
-enum Tok { Word, Number, Str, Symbol, End }
-
-struct Token {
-    public kind :: Tok,
-    public text :: string,
-    public line :: int,
-    public column :: int,
-}
+module scan from "./scan.zig"
+import Scene, Kind, NONE, DESKTOP, LIMIT, rgba, MAX_NUMBER, MAX_TEXT_SIZE, X, WIDTH, RADIUS, TEXT_SIZE, MATRIX, FIXED, PRESS, MOVE, SCROLL, KEYS from "./scene.doxa"
 
 const MAX_DEPTH is 128
+
+# The words scan.zig knows, as it numbers them. 0 is any other.
+const A_RECT is 1
+const A_TEXT is 2
+const A_TRANSFORM is 3
+const A_CONTAINER is 4
+const NODES is 5
+const ID is 6
+const POSITION is 7
+const SIZE is 8
+const BACKGROUND is 9
+const COLOR is 10
+const BODY is 11
+const A_RADIUS is 12
+const A_TEXT_SIZE is 13
+const OPACITY is 14
+const Z is 15
+const VISIBLE is 16
+const HITTEST is 17
+const CLIP is 18
+const EVENTS is 19
+const A_MATRIX is 20
+const ROOT is 21
+const SYSTEM is 22
+const A_DESKTOP is 23
+const APP is 24
+const TRUE is 27
+const FALSE is 28
+const A_PRESS is 29
+const A_MOVE is 30
+const A_SCROLL is 31
+const A_KEYS is 32
+
+# The signs: \{ \} [ ] ( ) and the comma.
+const OPEN_BRACE is 0x7B
+const CLOSE_BRACE is 0x7D
+const OPEN_LIST is 0x5B
+const CLOSE_LIST is 0x5D
+const OPEN_PAREN is 0x28
+const CLOSE_PAREN is 0x29
+const COMMA is 0x2C
+
+# For tests: whether both files number the words alike.
+public function sameWords() returns tetra {
+    const names is ["rect", "text", "transform", "container", "nodes", "id", "position", "size", "background", "color", "body",
+        "radius", "text_size", "opacity", "z", "visible", "hittest", "clip", "events", "matrix", "root", "system", "desktop", "app",
+        "true", "false", "press", "move", "scroll", "keys"]
+    const numbers is [A_RECT, A_TEXT, A_TRANSFORM, A_CONTAINER, NODES, ID, POSITION, SIZE, BACKGROUND, COLOR, BODY,
+        A_RADIUS, A_TEXT_SIZE, OPACITY, Z, VISIBLE, HITTEST, CLIP, EVENTS, A_MATRIX, ROOT, SYSTEM, A_DESKTOP, APP,
+        TRUE, FALSE, A_PRESS, A_MOVE, A_SCROLL, A_KEYS]
+    each name at i in names {
+        if scan.codeOf(name) != numbers[i] then return false
+    }
+    return scan.codeOf("rec") == 0 and scan.codeOf("") == 0 and scan.codeOf("a_word_of_some_length") == 0
+}
 
 # The result of reading a whole file.
 public struct Document {
@@ -30,33 +78,24 @@ public struct Document {
 }
 
 public function load(^scene :: Scene, source :: string, screen_w :: int, screen_h :: int) returns Document {
-    var tokens :: Token[] is []
     var doc is $Document { error is "", root is NONE, desktop is NONE, apps is 0 }
-    doc.error is lex(source, ^tokens)
-    if doc.error != "" then return doc
-
-    var parser is Parser.new(tokens, screen_w, screen_h)
+    scan.begin(source, screen_w, screen_h, LIMIT)
     doc.root is scene.create(.Container, DESKTOP)
-    doc.desktop is parser.document(^scene, doc.root)
-    doc.error is parser.error
-    doc.apps is parser.apps
+    readDocument(^scene, ^doc)
+    doc.error is ended()
     return doc
 }
 
 # Reads nodes, as they would stand inside `nodes [ ]`, and puts them among
 # `parent`'s children from `index` on. On an error the scene is unchanged.
 public function loadNodes(^scene :: Scene, owner :: int, parent :: int, index :: int, source :: string) returns string {
-    var tokens :: Token[] is []
-    const bad is lex(source, ^tokens)
-    if bad != "" then return bad
-    var parser is Parser.new(tokens, 0, 0)
-
+    scan.begin(source, 0, 0, LIMIT)
     # The desktop's, so that it does not count as one of the owner's nodes.
     const holder is scene.create(.Container, DESKTOP)
-    while parser.error == "" and not parser.atEnd() {
-        parser.node(^scene, holder, owner, 0)
+    while not scan.hasFailed() and not scan.atEnd() {
+        readNode(^scene, holder, owner, 0)
     }
-    if parser.error == "" then {
+    if not scan.hasFailed() then {
         var to_ is index
         while scene.first[holder] != NONE {
             scene.insert(parent, scene.first[holder], to_)
@@ -64,577 +103,309 @@ public function loadNodes(^scene :: Scene, owner :: int, parent :: int, index ::
         }
     }
     scene.remove(holder)
-    return parser.error
+    return ended()
 }
 
 # Reads one app, as it would stand inside `system`, and puts it on top. On an
 # error the scene is unchanged.
 public function loadApp(^scene :: Scene, owner :: int, root :: int, source :: string) returns string {
-    var tokens :: Token[] is []
-    const bad is lex(source, ^tokens)
-    if bad != "" then return bad
-    var parser is Parser.new(tokens, 0, 0)
-    const s is parser.application(^scene, root, owner)
-    if parser.error != "" and s != NONE then scene.remove(s)
-    return parser.error
+    scan.begin(source, 0, 0, LIMIT)
+    var s is NONE
+    if scan.codeHere() != APP then scan.fail("expected 'app'")
+    else {
+        scan.step()
+        s is readSurface(^scene, root, owner)
+        if not scan.atEnd() then scan.fail("unexpected text after the app's closing brace")
+    }
+    if scan.hasFailed() and s != NONE then scene.remove(s)
+    return ended()
 }
 
 # Sets one property from its markup spelling: ("opacity", "0.5"),
 # ("position", "(10, 20)").
 public function setProperty(^scene :: Scene, s :: int, name :: string, value :: string) returns string {
-    var tokens :: Token[] is []
-    const bad is lex(value, ^tokens)
-    if bad != "" then return bad
-    var parser is Parser.new(tokens, 0, 0)
-    const known is parser.property(^scene, s, name)
-    if parser.error != "" then return parser.error
+    scan.begin(value, 0, 0, LIMIT)
+    const known is readProperty(^scene, s, scan.codeOf(name))
+    const extra is not scan.atEnd()
+    const wrong is ended()
+    if wrong != "" then return wrong
     if not known then return "unknown property '{name}' for this kind of node"
-    if not parser.atEnd() then return "unexpected text after the value of '{name}'"
+    if extra then return "unexpected text after the value of '{name}'"
     return ""
+}
+
+# Lets go of the text, and gives what was wrong with it.
+function ended() returns string {
+    const wrong is if scan.hasFailed() then scan.error_() else ""
+    scan.finish()
+    return wrong
+}
+
+# ---- structure
+
+function readDocument(^scene :: Scene, ^doc :: Document) {
+    var system is false
+    if scan.codeHere() != ROOT then scan.fail("a file starts with 'root'")
+    scan.step()
+    scan.expect(OPEN_BRACE)
+    while not scan.closes(CLOSE_BRACE) {
+        const start is scan.place()
+        const name is scan.word()
+        if name == A_DESKTOP and doc.desktop == NONE then {
+            doc.desktop is readSurface(^scene, doc.root, DESKTOP)
+            # Below the apps, wherever `system` comes in the file.
+            if doc.desktop != NONE then scene.insert(doc.root, doc.desktop, 0)
+        } else if name == SYSTEM and not system then {
+            system is true
+            readSystem(^scene, ^doc)
+        } else if not scan.hasFailed() then {
+            const said is scan.lastWord()
+            if name == A_DESKTOP or name == SYSTEM then scan.failAt(start, "root has more than one '{said}'")
+            else scan.failAt(start, "expected 'desktop' or 'system', found '{said}'")
+        }
+    }
+    if not scan.atEnd() then scan.fail("unexpected text after root's closing brace")
+    if doc.desktop == NONE then scan.fail("root needs a desktop")
+    if not system then scan.fail("root needs a system")
+}
+
+function readSystem(^scene :: Scene, ^doc :: Document) {
+    scan.expect(OPEN_BRACE)
+    while not scan.closes(CLOSE_BRACE) {
+        const start is scan.place()
+        if scan.word() == APP then {
+            doc.apps += 1
+            readSurface(^scene, doc.root, doc.apps)
+        } else if not scan.hasFailed() then scan.failAt(start, "expected 'app', found '{scan.lastWord()}'")
+    }
+}
+
+# The desktop or an app: a filled rectangle that clips what is inside it.
+function readSurface(^scene :: Scene, root :: int, owner :: int) returns int {
+    const start is scan.place()
+    const full is scene.refusal(owner, 1, 0)
+    if full != "" then {
+        scan.fail(full)
+        return NONE
+    }
+    const s is scene.create(.Rect, owner)
+    scene.insert(root, s, -1)
+    readMembers(^scene, s, owner, 0)
+    scene.setClip(s, true)
+    # A click must not go through an app to what it hides.
+    scene.setHittable(s, true)
+    if not scan.hasFailed() then {
+        const what is if owner == DESKTOP then "desktop" else "app"
+        if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then scan.failAt(start, "{what} needs a size above zero")
+        else if owner != DESKTOP and not scene.isNamed(s) then scan.failAt(start, "app needs an id")
+    }
+    return s
+}
+
+function readNode(^scene :: Scene, parent :: int, owner :: int, depth :: int) {
+    const start is scan.place()
+    const name is scan.word()
+    if scan.hasFailed() then return
+    var kind is Kind.Rect
+    if name == A_TEXT then kind is Kind.Text
+    else if name == A_CONTAINER then kind is Kind.Container
+    else if name == A_TRANSFORM then kind is Kind.Transform
+    else if name != A_RECT then {
+        scan.failAt(start, "unknown node '{scan.lastWord()}'")
+        return
+    }
+    if depth >= MAX_DEPTH then {
+        scan.failAt(start, "nodes are nested too deeply")
+        return
+    }
+    const full is scene.refusal(owner, 1, 0)
+    if full != "" then {
+        scan.failAt(start, full)
+        return
+    }
+    const s is scene.create(kind, owner)
+    scene.insert(parent, s, -1)
+    readMembers(^scene, s, owner, depth)
+    if kind == .Rect and not scan.hasFailed() then {
+        if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then scan.failAt(start, "rect needs a size above zero")
+    }
+}
+
+function readMembers(^scene :: Scene, s :: int, owner :: int, depth :: int) {
+    scan.expect(OPEN_BRACE)
+    while not scan.closes(CLOSE_BRACE) {
+        const start is scan.place()
+        const name is scan.word()
+        if name == NODES and scene.kind[s] != .Text then {
+            scan.expect(OPEN_LIST)
+            while not scan.closes(CLOSE_LIST) {
+                readNode(^scene, s, owner, depth + 1)
+            }
+        } else if not scan.hasFailed() then {
+            # Kept, as the value may hold words of its own.
+            if not readProperty(^scene, s, name) then scan.failAt(start, "unknown property '{scan.lastWord()}' for this kind of node")
+        }
+    }
+}
+
+# ---- values
+
+# Remembers which of the numbers just read follow the screen; they were for the
+# node's numbers from `number` on.
+function bind(^scene :: Scene, s :: int, number :: int) {
+    # Most follow nothing, now and before.
+    if scene.follows[s] == 0 and not scan.followsAny() then return
+    for i while i < scan.numbersRead() do i += 1 {
+        scene.follow(s, number + i, scan.followsAt(i))
+    }
+}
+
+# For a value that could not follow the screen when it is resized.
+function constant(start :: int, name :: string) {
+    if scan.followsAny() then scan.failAt(start, "'{name}' cannot use the size of the screen")
+}
+
+# Fails if the node's owner may not have `bytes` more of text.
+function allow(^scene :: Scene, s :: int, start :: int, bytes :: int) {
+    const full is scene.refusal(scene.owner[s], 0, bytes)
+    if full != "" then scan.failAt(start, full)
+}
+
+function readColor(name :: string) returns int {
+    const start is scan.place()
+    if not scan.list(4) then return 0
+    for i while i < 4 do i += 1 {
+        if scan.numberAt(i) < 0.0 or scan.numberAt(i) > 255.0 then scan.failAt(start, "color channels go from 0 to 255")
+    }
+    constant(start, name)
+    if scan.hasFailed() then return 0
+    return rgba(@int(scan.numberAt(0)), @int(scan.numberAt(1)), @int(scan.numberAt(2)), @int(scan.numberAt(3)))
+}
+
+function readBoolean() returns tetra {
+    const start is scan.place()
+    const name is scan.word()
+    if name == TRUE then return true
+    if name != FALSE then scan.failAt(start, "expected true or false")
+    return false
+}
+
+# "(press, keys)": what a node asks to be told. "()" is nothing.
+function readWishes() returns int {
+    var sum is 0
+    scan.expect(OPEN_PAREN)
+    while not scan.closes(CLOSE_PAREN) {
+        const start is scan.place()
+        const name is scan.word()
+        var value is 0
+        if name == A_PRESS then value is PRESS
+        if name == A_MOVE then value is MOVE
+        if name == A_SCROLL then value is SCROLL
+        if name == A_KEYS then value is KEYS
+        if value == 0 or sum // larger(value, 1) % 2 == 1 then scan.failAt(start, "expected press, move, scroll or keys, each once")
+        sum += value
+        if scan.codeHere() != CLOSE_PAREN then scan.expect(COMMA)
+    }
+    return sum
 }
 
 function larger(a :: int, b :: int) returns int {
     return if a > b then a else b
 }
 
-struct Parser {
-    tokens :: Token[],
-    pos :: int,
-    public error :: string,
-    screen_w :: int,
-    screen_h :: int,
-    public apps :: int,
-    # For each number of the value being read, what it follows.
-    sources :: int[],
-
-    public function new(tokens :: Token[], screen_w :: int, screen_h :: int) returns Parser {
-        return $Parser { tokens is tokens, pos is 0, error is "", screen_w is screen_w, screen_h is screen_h, apps is 0, sources is [] }
+function readId(^scene :: Scene, s :: int) {
+    const start is scan.place()
+    if scan.atNumber() then {
+        const n is scan.wholeHere(MAX_NUMBER)
+        if n < 0 then scan.fail("a number for an id is whole, from 0 to {MAX_NUMBER}")
+        scan.step()
+        const other is scene.findNumber(scene.owner[s], n)
+        if other != NONE and other != s then scan.failAt(start, "id {n} is already used")
+        if not scan.hasFailed() then scene.setNumber(s, n)
+        return
     }
+    const text is scan.here()
+    if scan.atText() then scan.step() else scan.word()
+    if scan.hasFailed() then return
+    if text == "" then scan.fail("an id cannot be empty")
+    const holder is scene.find(scene.owner[s], text)
+    if holder != NONE and holder != s then scan.failAt(start, "id '{text}' is already used")
+    allow(^scene, s, start, @length(text) - @length(scene.id(s)))
+    if not scan.hasFailed() then scene.setId(s, text)
+}
 
-    # ---- tokens
-
-    public method atEnd() returns tetra {
-        return this.tokens[this.pos].kind == .End
-    }
-
-    method fail(message :: string) {
-        if this.error != "" then return
-        const line is this.tokens[this.pos].line
-        const column is this.tokens[this.pos].column
-        this.error is "{line}:{column}: {message}"
-    }
-
-    method found() returns string {
-        const text is this.tokens[this.pos].text
-        return if this.atEnd() then "the end of the file" else "'{text}'"
-    }
-
-    method step() {
-        if not this.atEnd() then this.pos += 1
-    }
-
-    method isSymbol(symbol :: string) returns tetra {
-        return this.tokens[this.pos].kind == .Symbol and this.tokens[this.pos].text == symbol
-    }
-
-    method expect(symbol :: string) {
-        if this.error != "" then return
-        if this.isSymbol(symbol) then {
-            this.step()
-            return
+# Reads the value of a property into the node. False if the node's kind has no
+# such property.
+function readProperty(^scene :: Scene, s :: int, name :: int) returns tetra {
+    const start is scan.place()
+    const kind is scene.kind[s]
+    const boxed is kind == .Rect or kind == .Container
+    scan.fresh()
+    if name == ID then readId(^scene, s)
+    else if name == POSITION then {
+        if scan.list(2) then {
+            scene.setPosition(s, scan.numberAt(0), scan.numberAt(1))
+            bind(^scene, s, X)
         }
-        const got is this.found()
-        this.fail("expected '{symbol}', found {got}")
-    }
-
-    # True, consuming it, when `close` ends the list being read.
-    method closes(close :: string) returns tetra {
-        if this.error != "" then return true
-        if this.isSymbol(close) then {
-            this.step()
-            return true
-        }
-        if this.atEnd() then {
-            this.fail("expected '{close}' before the end of the file")
-            return true
-        }
-        return false
-    }
-
-    method word() returns string {
-        if this.error != "" then return ""
-        if this.tokens[this.pos].kind != .Word then {
-            const got is this.found()
-            this.fail("expected a name, found {got}")
-            return ""
-        }
-        const text is this.tokens[this.pos].text
-        this.step()
-        return text
-    }
-
-    method number() returns float {
-        if this.error != "" then return 0.0
-        const text is this.tokens[this.pos].text
-        const kind is this.tokens[this.pos].kind
-        var v is 0.0
-        var follows is FIXED
-        if kind == .Number then {
-            v is @float(text)
-        } else if kind == .Word and text == "$screen_width" and this.screen_w > 0 then {
-            v is @float(this.screen_w)
-            follows is SCREEN_WIDTH
-        } else if kind == .Word and text == "$screen_height" and this.screen_h > 0 then {
-            v is @float(this.screen_h)
-            follows is SCREEN_HEIGHT
-        } else {
-            const got is this.found()
-            this.fail("expected a number, found {got}")
-            return 0.0
-        }
-        if not inRange(v) then this.fail("number out of range")
-        @push(this.sources, follows)
-        this.step()
-        return v
-    }
-
-    # "(n, n, ...)" with exactly `count` numbers; a trailing comma is allowed.
-    method numbers(count :: int) returns float[] {
-        var out :: float[] is []
-        this.expect("(")
-        for i while i < count do i += 1 {
-            if i > 0 then this.expect(",")
-            @push(out, this.number())
-        }
-        if this.isSymbol(",") then this.step()
-        this.expect(")")
-        return out
-    }
-
-    method color() returns int {
-        const start is this.pos
-        const c is this.numbers(4)
-        var channels :: int[] is []
-        each v in c {
-            if v < 0.0 or v > 255.0 then {
-                this.pos is start
-                this.fail("color channels go from 0 to 255")
-                return 0
-            }
-            @push(channels, @int(v))
-        }
-        return rgba(channels[0], channels[1], channels[2], channels[3])
-    }
-
-    method boolean() returns tetra {
-        const start is this.pos
-        const text is this.word()
-        if text == "true" then return true
-        if text != "false" then {
-            this.pos is start
-            this.fail("expected true or false")
-        }
-        return false
-    }
-
-    # "(press, keys)": what a node asks to be told. "()" is nothing.
-    method wishes() returns int {
-        const names is ["press", "move", "scroll", "keys"]
-        const values is [PRESS, MOVE, SCROLL, KEYS]
-        var sum is 0
-        this.expect("(")
-        while not this.closes(")") {
-            const start is this.pos
-            const name is this.word()
-            var value is 0
-            each known at i in names {
-                if known == name then value is values[i]
-            }
-            if value == 0 or sum // larger(value, 1) % 2 == 1 then {
-                this.pos is start
-                this.fail("expected press, move, scroll or keys, each once")
-            }
-            sum += value
-            if not this.isSymbol(")") then this.expect(",")
-        }
-        return sum
-    }
-
-    # A whole number from 0 to MAX_NUMBER.
-    method numberId() returns int {
-        const text is this.tokens[this.pos].text
-        var n is 0
-        each b in @unpack(text) {
-            if isDigit(b) then n is n * 10 + b - 0x30
-            if not isDigit(b) or n > MAX_NUMBER then {
-                this.fail("a number for an id is whole, from 0 to {MAX_NUMBER}")
-                return 0
-            }
-        }
-        this.step()
-        return n
-    }
-
-    # Remembers which of the numbers just read follow the screen; they were for
-    # the node's numbers from `number` on.
-    method bind(^scene :: Scene, s :: int, number :: int) {
-        each what at i in this.sources {
-            scene.follow(s, number + i, what)
-        }
-    }
-
-    # Fails if the node's owner may not have `text` in place of `old`.
-    method allow(^scene :: Scene, s :: int, start :: int, text :: string, old :: string) {
-        const full is scene.refusal(scene.owner[s], 0, @length(text) - @length(old))
-        if full != "" and this.error == "" then {
-            this.pos is start
-            this.fail(full)
-        }
-    }
-
-    # For a value that could not follow the screen when it is resized.
-    method constant(start :: int, name :: string) {
-        each what in this.sources {
-            if what != FIXED and this.error == "" then {
-                this.pos is start
-                this.fail("'{name}' cannot use the size of the screen")
-            }
-        }
-    }
-
-    # ---- structure
-
-    public method document(^scene :: Scene, root :: int) returns int {
-        var desktop is NONE
-        var system is false
-        if this.tokens[0].kind != .Word or this.tokens[0].text != "root" then this.fail("a file starts with 'root'")
-        this.step()
-        this.expect("\{")
-        while not this.closes("\}") {
-            const start is this.pos
-            const name is this.word()
-            if name == "desktop" and desktop == NONE then {
-                desktop is this.surface(^scene, root, DESKTOP)
-                # Below the apps, wherever `system` comes in the file.
-                if desktop != NONE then scene.insert(root, desktop, 0)
-            } else if name == "system" and not system then {
-                system is true
-                this.system(^scene, root)
-            } else if this.error == "" then {
-                this.pos is start
-                if name == "desktop" or name == "system" then this.fail("root has more than one '{name}'")
-                else this.fail("expected 'desktop' or 'system', found '{name}'")
-            }
-        }
-        if this.error == "" and not this.atEnd() then this.fail("unexpected text after root's closing brace")
-        if desktop == NONE then this.fail("root needs a desktop")
-        if not system then this.fail("root needs a system")
-        return desktop
-    }
-
-    method system(^scene :: Scene, root :: int) {
-        this.expect("\{")
-        while not this.closes("\}") {
-            const start is this.pos
-            const name is this.word()
-            if name == "app" then {
-                this.apps += 1
-                this.surface(^scene, root, this.apps)
-            } else if this.error == "" then {
-                this.pos is start
-                this.fail("expected 'app', found '{name}'")
-            }
-        }
-    }
-
-    # A whole source that is one app.
-    public method application(^scene :: Scene, root :: int, owner :: int) returns int {
-        if this.tokens[0].kind != .Word or this.tokens[0].text != "app" then {
-            this.fail("expected 'app'")
-            return NONE
-        }
-        this.step()
-        const s is this.surface(^scene, root, owner)
-        if this.error == "" and not this.atEnd() then this.fail("unexpected text after the app's closing brace")
-        return s
-    }
-
-    # The desktop or an app: a filled rectangle that clips what is inside it.
-    method surface(^scene :: Scene, root :: int, owner :: int) returns int {
-        const start is this.pos
-        const full is scene.refusal(owner, 1, 0)
-        if full != "" then {
-            this.fail(full)
-            return NONE
-        }
-        const s is scene.create(.Rect, owner)
-        scene.insert(root, s, -1)
-        this.members(^scene, s, owner, 0)
-        scene.setClip(s, true)
-        # A click must not go through an app to what it hides.
-        scene.setHittable(s, true)
-        if this.error == "" then {
-            const what is if owner == DESKTOP then "desktop" else "app"
-            if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then {
-                this.pos is start
-                this.fail("{what} needs a size above zero")
-            } else if owner != DESKTOP and not scene.isNamed(s) then {
-                this.pos is start
-                this.fail("app needs an id")
-            }
-        }
-        return s
-    }
-
-    public method node(^scene :: Scene, parent :: int, owner :: int, depth :: int) {
-        const start is this.pos
-        const name is this.word()
-        if this.error != "" then return
-        var kind is Kind.Rect
-        match name {
-            "rect" then kind is Kind.Rect,
-            "text" then kind is Kind.Text,
-            "transform" then kind is Kind.Transform,
-            "container" then kind is Kind.Container,
+    } else if name == SIZE and boxed then {
+        if scan.list(2) then {
+            if scan.numberAt(0) < 0.0 or scan.numberAt(1) < 0.0 then scan.failAt(start, "a size cannot be negative")
             else {
-                this.pos is start
-                this.fail("unknown node '{name}'")
-                return
+                scene.setSize(s, scan.numberAt(0), scan.numberAt(1))
+                bind(^scene, s, WIDTH)
             }
         }
-        if depth >= MAX_DEPTH then {
-            this.pos is start
-            this.fail("nodes are nested too deeply")
-            return
+    } else if name == BACKGROUND and kind == .Rect then {
+        const v is readColor("background")
+        if not scan.hasFailed() then scene.setFill(s, v)
+    } else if name == BODY and kind == .Text then {
+        const text is scan.here()
+        if scan.atText() then scan.step() else scan.fail("expected a quoted string")
+        allow(^scene, s, start, @length(text) - @length(scene.body(s)))
+        if not scan.hasFailed() then scene.setBody(s, text)
+    } else if name == COLOR and kind == .Text then {
+        const v is readColor("color")
+        if not scan.hasFailed() then scene.setInk(s, v)
+    } else if name == A_TEXT_SIZE and kind == .Text then {
+        const v is scan.number()
+        if v <= 0.0 or v > MAX_TEXT_SIZE then scan.failAt(start, "text_size goes from above 0 to 4096")
+        if not scan.hasFailed() then {
+            scene.setTextSize(s, v)
+            bind(^scene, s, TEXT_SIZE)
         }
-        const full is scene.refusal(owner, 1, 0)
-        if full != "" then {
-            this.pos is start
-            this.fail(full)
-            return
+    } else if name == A_RADIUS and kind == .Rect then {
+        const v is scan.number()
+        if v < 0.0 then scan.fail("a radius cannot be negative")
+        if not scan.hasFailed() then {
+            scene.setRadius(s, v)
+            bind(^scene, s, RADIUS)
         }
-        const s is scene.create(kind, owner)
-        scene.insert(parent, s, -1)
-        this.members(^scene, s, owner, depth)
-        if this.error == "" and kind == .Rect then {
-            if scene.w[s] <= 0.0 or scene.h[s] <= 0.0 then {
-                this.pos is start
-                this.fail("rect needs a size above zero")
-            }
+    } else if name == OPACITY then {
+        const v is scan.number()
+        if v < 0.0 or v > 1.0 then scan.failAt(start, "opacity goes from 0 to 1")
+        constant(start, "opacity")
+        if not scan.hasFailed() then scene.setOpacity(s, v)
+    } else if name == Z then {
+        const v is scan.number()
+        constant(start, "z")
+        if not scan.hasFailed() then scene.setZ(s, @int(v))
+    } else if name == VISIBLE then {
+        const v is readBoolean()
+        if not scan.hasFailed() then scene.setVisible(s, v)
+    } else if name == HITTEST then {
+        const v is readBoolean()
+        if not scan.hasFailed() then scene.setHittable(s, v)
+    } else if name == EVENTS then {
+        const v is readWishes()
+        if not scan.hasFailed() then scene.setWants(s, v)
+    } else if name == CLIP and boxed then {
+        const v is readBoolean()
+        if not scan.hasFailed() then scene.setClip(s, v)
+    } else if name == A_MATRIX and kind == .Transform then {
+        if scan.list(6) then {
+            scene.setMatrix(s, scan.numberAt(0), scan.numberAt(1), scan.numberAt(2), scan.numberAt(3), scan.numberAt(4), scan.numberAt(5))
+            bind(^scene, s, MATRIX)
         }
-    }
-
-    method members(^scene :: Scene, s :: int, owner :: int, depth :: int) {
-        this.expect("\{")
-        while not this.closes("\}") {
-            const start is this.pos
-            const name is this.word()
-            if this.error == "" then {
-                if name == "nodes" and scene.kind[s] != .Text then {
-                    this.expect("[")
-                    while not this.closes("]") {
-                        this.node(^scene, s, owner, depth + 1)
-                    }
-                } else if not this.property(^scene, s, name) then {
-                    this.pos is start
-                    this.fail("unknown property '{name}' for this kind of node")
-                }
-            }
-        }
-    }
-
-    # Reads the value of `name` into the node. False if the node's kind has no
-    # such property.
-    public method property(^scene :: Scene, s :: int, name :: string) returns tetra {
-        const start is this.pos
-        this.sources is []
-        const kind is scene.kind[s]
-        const boxed is kind == .Rect or kind == .Container
-        if name == "id" and this.tokens[this.pos].kind == .Number then {
-            const n is this.numberId()
-            const other is scene.findNumber(scene.owner[s], n)
-            if other != NONE and other != s then {
-                this.pos is start
-                this.fail("id {n} is already used")
-            }
-            if this.error == "" then scene.setNumber(s, n)
-        } else if name == "id" then {
-            const text is this.tokens[this.pos].text
-            const quoted is this.tokens[this.pos].kind == .Str
-            if quoted then this.step() else this.word()
-            const holder is scene.find(scene.owner[s], text)
-            if text == "" then this.fail("an id cannot be empty")
-            if holder != NONE and holder != s then {
-                this.pos is start
-                this.fail("id '{text}' is already used")
-            }
-            this.allow(^scene, s, start, text, scene.id(s))
-            if this.error == "" then scene.setId(s, text)
-        } else if name == "position" then {
-            const v is this.numbers(2)
-            if this.error == "" then {
-                scene.setPosition(s, v[0], v[1])
-                this.bind(^scene, s, X)
-            }
-        } else if name == "opacity" then {
-            const v is this.number()
-            if v < 0.0 or v > 1.0 then {
-                this.pos is start
-                this.fail("opacity goes from 0 to 1")
-            }
-            this.constant(start, name)
-            if this.error == "" then scene.setOpacity(s, v)
-        } else if name == "z" then {
-            const v is this.number()
-            this.constant(start, name)
-            if this.error == "" then scene.setZ(s, @int(v))
-        } else if name == "visible" then {
-            const v is this.boolean()
-            if this.error == "" then scene.setVisible(s, v)
-        } else if name == "hittest" then {
-            const v is this.boolean()
-            if this.error == "" then scene.setHittable(s, v)
-        } else if name == "events" then {
-            const v is this.wishes()
-            if this.error == "" then scene.setWants(s, v)
-        } else if name == "size" and boxed then {
-            const v is this.numbers(2)
-            if this.error == "" and (v[0] < 0.0 or v[1] < 0.0) then {
-                this.pos is start
-                this.fail("a size cannot be negative")
-            }
-            if this.error == "" then {
-                scene.setSize(s, v[0], v[1])
-                this.bind(^scene, s, WIDTH)
-            }
-        } else if name == "clip" and boxed then {
-            const v is this.boolean()
-            if this.error == "" then scene.setClip(s, v)
-        } else if name == "background" and kind == .Rect then {
-            const v is this.color()
-            this.constant(start, name)
-            if this.error == "" then scene.setFill(s, v)
-        } else if name == "radius" and kind == .Rect then {
-            const v is this.number()
-            if v < 0.0 then this.fail("a radius cannot be negative")
-            if this.error == "" then {
-                scene.setRadius(s, v)
-                this.bind(^scene, s, RADIUS)
-            }
-        } else if name == "matrix" and kind == .Transform then {
-            const m is this.numbers(6)
-            if this.error == "" then {
-                scene.setMatrix(s, m[0], m[1], m[2], m[3], m[4], m[5])
-                this.bind(^scene, s, MATRIX)
-            }
-        } else if name == "body" and kind == .Text then {
-            const text is this.tokens[this.pos].text
-            if this.tokens[this.pos].kind == .Str then this.step()
-            else this.fail("expected a quoted string")
-            this.allow(^scene, s, start, text, scene.body(s))
-            if this.error == "" then scene.setBody(s, text)
-        } else if name == "color" and kind == .Text then {
-            const v is this.color()
-            this.constant(start, name)
-            if this.error == "" then scene.setInk(s, v)
-        } else if name == "text_size" and kind == .Text then {
-            const v is this.number()
-            if v <= 0.0 or v > MAX_TEXT_SIZE then {
-                this.pos is start
-                this.fail("text_size goes from above 0 to 4096")
-            }
-            if this.error == "" then {
-                scene.setTextSize(s, v)
-                this.bind(^scene, s, TEXT_SIZE)
-            }
-        } else {
-            return false
-        }
-        return true
-    }
-}
-
-# ---- lexer
-
-function lex(source :: string, ^tokens :: Token[]) returns string {
-    const src is @unpack(source)
-    const n is @length(src)
-    var line is 1
-    var line_start is 0
-    var i is 0
-    while i < n {
-        const c is src[i]
-        const column is i - line_start + 1
-        if c == 0x0A then {
-            line += 1
-            i += 1
-            line_start is i
-        } else if c == 0x20 or c == 0x09 or c == 0x0D then {
-            i += 1
-        } else if c == 0x2F and byteAt(src, i + 1) == 0x2F then {
-            while i < n {
-                if src[i] == 0x0A then break
-                i += 1
-            }
-        } else if c == 0x22 then {
-            var end_ is i + 1
-            while end_ < n {
-                if src[end_] == 0x22 or src[end_] == 0x0A then break
-                end_ += 1
-            }
-            if byteAt(src, end_) != 0x22 then return "{line}:{column}: string is not closed on its line"
-            @push(tokens, $Token { kind is Tok.Str, text is @slice(source, i + 1, end_ - i - 1), line is line, column is column })
-            i is end_ + 1
-        } else if isDigit(c) or (c == 0x2D and isDigit(byteAt(src, i + 1))) then {
-            var end_ is i + 1
-            while isDigit(byteAt(src, end_)) {
-                end_ += 1
-            }
-            if byteAt(src, end_) == 0x2E and isDigit(byteAt(src, end_ + 1)) then {
-                end_ += 1
-                while isDigit(byteAt(src, end_)) {
-                    end_ += 1
-                }
-            }
-            if isWordByte(byteAt(src, end_)) or byteAt(src, end_) == 0x2E then return "{line}:{column}: malformed number"
-            if end_ - i > 32 then return "{line}:{column}: number is too long"
-            @push(tokens, $Token { kind is Tok.Number, text is @slice(source, i, end_ - i), line is line, column is column })
-            i is end_
-        } else if isWordByte(c) then {
-            var end_ is i + 1
-            while isWordByte(byteAt(src, end_)) {
-                end_ += 1
-            }
-            @push(tokens, $Token { kind is Tok.Word, text is @slice(source, i, end_ - i), line is line, column is column })
-            i is end_
-        } else if isSymbolByte(c) then {
-            @push(tokens, $Token { kind is Tok.Symbol, text is @slice(source, i, 1), line is line, column is column })
-            i += 1
-        } else {
-            return "{line}:{column}: unexpected character"
-        }
-    }
-    @push(tokens, $Token { kind is Tok.End, text is "", line is line, column is n - line_start + 1 })
-    return ""
-}
-
-# The byte at `i`, or 0 past the end.
-function byteAt(src :: byte[], i :: int) returns byte {
-    return if i < @length(src) then src[i] else 0x00
-}
-
-function isDigit(c :: byte) returns tetra {
-    return c >= 0x30 and c <= 0x39
-}
-
-function isWordByte(c :: byte) returns tetra {
-    if isDigit(c) then return true
-    if c >= 0x41 and c <= 0x5A then return true
-    if c >= 0x61 and c <= 0x7A then return true
-    return c == 0x5F or c == 0x24 or c == 0x2D
-}
-
-function isSymbolByte(c :: byte) returns tetra {
-    if c == 0x7B or c == 0x7D or c == 0x5B or c == 0x5D then return true
-    return c == 0x28 or c == 0x29 or c == 0x2C
+    } else return false
+    return true
 }

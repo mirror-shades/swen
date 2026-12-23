@@ -51,7 +51,7 @@ bin/swen check root.swen
 | --- | --- |
 | `src/scene.doxa` | The retained scene: nodes, tree, properties |
 | `src/pool.doxa` | Text storage for the scene |
-| `src/markup.doxa` | `.swen` lexer and parser |
+| `src/markup.doxa`, `src/scan.zig` | What `.swen` markup means; taking its text apart |
 | `src/patch.doxa` | Patch ops: how an app changes its nodes |
 | `src/layout.doxa` | Where everything is, hit-testing, damage |
 | `src/paint.doxa` | Turns the damaged part into drawing calls |
@@ -60,7 +60,7 @@ bin/swen check root.swen
 | `src/protocol.doxa`, `src/wire.zig` | What messages say; sockets and buffers |
 | `src/demo.doxa`, `src/launcher.doxa` | Apps in their own process |
 | `src/main.doxa` | Command line and event loop |
-| `src/host.zig` | Drawing, with Cairo for what is turned or not ASCII, and SDL. Doxa reaches C through Zig, so this file and `wire.zig` are Zig |
+| `src/host.zig` | Drawing, with Cairo for what is turned or not ASCII, and SDL. Doxa reaches C through Zig, so this file, `wire.zig` and `scan.zig` are Zig |
 
 ## Built around arenas
 

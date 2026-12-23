@@ -68,7 +68,7 @@ machine; medians of two to four runs, where runs beside other work were left out
 | One word | 0.06 | **0.04** | 0.06 | 0.05 |
 | One box dragged | 0.05 | **0.03** | 0.06 | 0.08 |
 | Scrolled | 3.7 | **1.8** | 1.9 | 10.5 |
-| 20 boxes replaced | 0.50 | **0.44** | 0.48 | 1.6 |
+| 20 boxes replaced | 0.50 | **0.24** | 0.28 | 1.8 |
 | Every visible word | 4.0 | **2.3** | 2.4 | 6.7 |
 | Every color | 4.0 | **2.3** | **2.3** | 9.0 |
 | Every color, rounded | 8.2 | 3.5 | **2.4** | 9.4 |
@@ -82,11 +82,13 @@ machine; medians of two to four runs, where runs beside other work were left out
 | Memory, MB | 15.3 | 12.8 | 17 | 29 |
 
 With 5,000 boxes, scrolling went from 7.2 to 3.9 ms (Qt Widgets 16.7), every color from 6.5 to
-4.8 (9.0) and rounded from 10.0 to 4.0 (12.4). The start is unchanged at 143 ms, and Qt
-Widgets takes 100.
+4.8 (9.0) and rounded from 10.0 to 4.0 (12.4).
 
-**Qt Widgets is still ahead** in the start with thousands of boxes, and in changes under
-something opaque.
+Step 3, reading markup without making strings, brought the replaced boxes from 0.44 to 0.24 and
+the start with 5,000 boxes from 143 to 59 ms, where Qt Widgets takes 100 to 127. With 500 it
+went from 50 to 42, about level with Qt Widgets.
+
+**Qt Widgets is still ahead** in changes under something opaque.
 
 ## Swen and Qt, 2026-12-23
 

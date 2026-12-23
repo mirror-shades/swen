@@ -284,7 +284,8 @@ def input_(w):
     user.button(0)
     got = a.heard()
     assert got[0] == (PRESSED, 7, 15.0, 16.0, 1, 0), got
-    assert got[-1] == (RELEASED, 7, 30.0, 30.0, 1, 0), got
+    # Movement comes once a frame, so the last of it may come after.
+    assert [e for e in got if e[0] != MOVED][-1] == (RELEASED, 7, 30.0, 30.0, 1, 0), got
     # A drag is the app's to the end, wherever it goes.
     user.button(1)
     user.move(ax + 300, ay - 20)

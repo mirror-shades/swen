@@ -86,6 +86,7 @@ function resizing() {
 }
 
 public function run() {
+    @assert(markup.sameWords(), "both files number the words alike")
     resizing()
     var s is Scene.new()
     const doc is markup.load(^s, "root \{
