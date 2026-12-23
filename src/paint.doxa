@@ -63,15 +63,30 @@ function paint(^scene :: Scene, ^layout :: Layout, s :: int, x0 :: float, y0 :: 
                 paint(^scene, ^layout, child, x0, y0, x1, y1)
             }
         } else {
-            var c is scene.first[s]
-            while c != NONE {
-                if layout.reachMeets(c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
-                c is scene.next[c]
-            }
+            const part is scene.firstChunk(s)
+            if part == NONE then paintRun(^scene, ^layout, scene.first[s], scene.slots(), x0, y0, x1, y1)
+            else paintChunks(^scene, ^layout, part, x0, y0, x1, y1)
         }
         if clipped then host.clipEnd()
     }
     if layered then host.layerEnd(opacity)
+}
+
+# Draws up to `count` siblings.
+function paintRun(^scene :: Scene, ^layout :: Layout, start_ :: int, count :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    var c is start_
+    for i while i < count and c != NONE do i += 1 {
+        if layout.reachMeets(c, x0, y0, x1, y1) then paint(^scene, ^layout, c, x0, y0, x1, y1)
+        c is scene.next[c]
+    }
+}
+
+function paintChunks(^scene :: Scene, ^layout :: Layout, head :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+    var c is head
+    while c != NONE {
+        if layout.spanMeets(c, x0, y0, x1, y1) then paintRun(^scene, ^layout, scene.chunk_first[c], scene.chunk_count[c], x0, y0, x1, y1)
+        c is scene.chunk_next[c]
+    }
 }
 
 function draw(^scene :: Scene, ^layout :: Layout, s :: int, opacity :: float) {

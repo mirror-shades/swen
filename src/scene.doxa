@@ -28,6 +28,9 @@ const GENERATION is 1048576
 # no later arithmetic can overflow.
 public const LIMIT is 1000000.0
 
+# The most children in a chunk, and the longest list of children without any.
+const CHUNK is 64
+
 # Below these a scene is too small to be worth moving.
 const SPARSE_SLOTS is 4096
 const SPARSE_TEXT is 1048576
@@ -42,6 +45,24 @@ public struct Scene {
     public last :: int[],
     public prev :: int[],
     public next :: int[],
+
+    # How many children, and which chunk of its parent's children a node is in,
+    # or NONE. A long list of children is cut into chunks of neighbours, so that
+    # whole runs of it can be skipped.
+    kids :: int[],
+    public chunk :: int[],
+
+    # Per chunk: whose children, or NONE for an unused chunk; the first of them
+    # and how many; the chunks around it.
+    public chunk_owner :: int[],
+    public chunk_first :: int[],
+    public chunk_count :: int[],
+    public chunk_prev :: int[],
+    public chunk_next :: int[],
+    chunk_altered :: tetra[],
+    # Chunks that gained or lost a node since the last frame, each once.
+    public altered :: int[],
+    free_chunk :: int,
 
     public x :: float[],
     public y :: float[],
@@ -94,6 +115,10 @@ public struct Scene {
         return $Scene {
             kind is [], owner is [], generation is [],
             parent is [], first is [], last is [], prev is [], next is [],
+            kids is [], chunk is [],
+            chunk_owner is [], chunk_first is [], chunk_count is [],
+            chunk_prev is [], chunk_next is [], chunk_altered is [],
+            altered is [], free_chunk is NONE,
             x is [], y is [], w is [], h is [], matrix is [],
             opacity is [], radius is [], z is [],
             fill is [], ink is [], text_size is [],
@@ -191,6 +216,8 @@ public struct Scene {
         this.last[s] is NONE
         this.prev[s] is NONE
         this.next[s] is NONE
+        this.kids[s] is 0
+        this.chunk[s] is NONE
         this.x[s] is 0.0
         this.y[s] is 0.0
         this.w[s] is 0.0
@@ -224,6 +251,8 @@ public struct Scene {
         @push(this.last, NONE)
         @push(this.prev, NONE)
         @push(this.next, this.free_head)
+        @push(this.kids, 0)
+        @push(this.chunk, NONE)
         @push(this.x, 0.0)
         @push(this.y, 0.0)
         @push(this.w, 0.0)
@@ -283,6 +312,8 @@ public struct Scene {
         this.prev[child] is after
         if after == NONE then this.first[parent] is child else this.next[after] is child
         if before == NONE then this.last[parent] is child else this.prev[before] is child
+        this.kids[parent] += 1
+        this.enlist(parent, child)
         if this.z[child] != 0 then this.stacked[parent] is true
         this.move(child)
         return true
@@ -295,6 +326,8 @@ public struct Scene {
         const after is this.next[s]
         if before == NONE then this.first[p] is after else this.next[before] is after
         if after == NONE then this.last[p] is before else this.prev[after] is before
+        this.kids[p] -= 1
+        this.unlist(s, after)
         this.parent[s] is NONE
         this.prev[s] is NONE
         this.next[s] is NONE
@@ -312,6 +345,12 @@ public struct Scene {
     }
 
     method release(s :: int) {
+        var part is this.firstChunk(s)
+        while part != NONE {
+            const rest is this.chunk_next[part]
+            this.dropChunk(part)
+            part is rest
+        }
         var c is this.first[s]
         while c != NONE {
             const following is this.next[c]
@@ -326,6 +365,141 @@ public struct Scene {
         this.free_head is s
         this.live -= 1
         this.touch(s)
+    }
+
+    # ---- chunks
+
+    # Chunks ever used: the bound for a chunk's number.
+    public method chunkSlots() returns int {
+        return @length(this.chunk_owner)
+    }
+
+    # The first chunk of a node's children, or NONE if they are too few for any.
+    public method firstChunk(s :: int) returns int {
+        const c is this.first[s]
+        return if c == NONE then NONE else this.chunk[c]
+    }
+
+    # Puts a child just linked into its neighbour's chunk.
+    method enlist(parent :: int, child :: int) {
+        const before is this.prev[child]
+        const after is this.next[child]
+        const neighbour is if before != NONE then before else after
+        const c is if neighbour == NONE then NONE else this.chunk[neighbour]
+        if c == NONE then {
+            if this.kids[parent] > CHUNK then this.cutUp(parent)
+            return
+        }
+        # Children mostly arrive at the end: leave full chunks behind them.
+        if after == NONE and this.chunk_count[c] == CHUNK then {
+            this.chunk[child] is this.newChunk(parent, child, 1, c)
+            return
+        }
+        this.chunk[child] is c
+        this.chunk_count[c] += 1
+        if before == NONE then this.chunk_first[c] is child
+        this.alter(c)
+        if this.chunk_count[c] > CHUNK then this.split(c)
+    }
+
+    # Makes the first chunks of a list that has grown long.
+    method cutUp(parent :: int) {
+        var c is NONE
+        var child is this.first[parent]
+        while child != NONE {
+            if c == NONE or this.chunk_count[c] == CHUNK then c is this.newChunk(parent, child, 0, c)
+            this.chunk[child] is c
+            this.chunk_count[c] += 1
+            child is this.next[child]
+        }
+    }
+
+    # Moves the second half of a chunk to a new one after it.
+    method split(c :: int) {
+        const keep is this.chunk_count[c] // 2
+        const rest is this.chunk_count[c] - keep
+        var child is this.chunk_first[c]
+        for i while i < keep do i += 1 {
+            child is this.next[child]
+        }
+        const fresh is this.newChunk(this.chunk_owner[c], child, rest, c)
+        for i while i < rest do i += 1 {
+            this.chunk[child] is fresh
+            child is this.next[child]
+        }
+        this.chunk_count[c] is keep
+    }
+
+    # Takes a child just unlinked out of its chunk; `after` followed it.
+    method unlist(s :: int, after :: int) {
+        const c is this.chunk[s]
+        if c == NONE then return
+        this.chunk[s] is NONE
+        if this.chunk_first[c] == s then this.chunk_first[c] is after
+        this.chunk_count[c] -= 1
+        if this.chunk_count[c] == 0 then {
+            this.dropChunk(c)
+            return
+        }
+        this.alter(c)
+        this.absorb(c)
+        if this.chunk_prev[c] != NONE then this.absorb(this.chunk_prev[c])
+    }
+
+    # Joins a chunk with the one after it if they are small together.
+    method absorb(c :: int) {
+        const gone is this.chunk_next[c]
+        if gone == NONE then return
+        const more is this.chunk_count[gone]
+        if this.chunk_count[c] + more > CHUNK // 2 then return
+        var child is this.chunk_first[gone]
+        for i while i < more do i += 1 {
+            this.chunk[child] is c
+            child is this.next[child]
+        }
+        this.chunk_count[c] += more
+        this.dropChunk(gone)
+        this.alter(c)
+    }
+
+    method newChunk(owner :: int, head :: int, count :: int, before :: int) returns int {
+        if this.free_chunk == NONE then {
+            this.free_chunk is @length(this.chunk_owner)
+            @push(this.chunk_owner, NONE)
+            @push(this.chunk_first, NONE)
+            @push(this.chunk_count, 0)
+            @push(this.chunk_prev, NONE)
+            @push(this.chunk_next, NONE)
+            @push(this.chunk_altered, false)
+        }
+        const c is this.free_chunk
+        this.free_chunk is this.chunk_next[c]
+        const after is if before == NONE then NONE else this.chunk_next[before]
+        this.chunk_owner[c] is owner
+        this.chunk_first[c] is head
+        this.chunk_count[c] is count
+        this.chunk_prev[c] is before
+        this.chunk_next[c] is after
+        if before != NONE then this.chunk_next[before] is c
+        if after != NONE then this.chunk_prev[after] is c
+        this.alter(c)
+        return c
+    }
+
+    method dropChunk(c :: int) {
+        const before is this.chunk_prev[c]
+        const after is this.chunk_next[c]
+        if before != NONE then this.chunk_next[before] is after
+        if after != NONE then this.chunk_prev[after] is before
+        this.chunk_owner[c] is NONE
+        this.chunk_next[c] is this.free_chunk
+        this.free_chunk is c
+    }
+
+    method alter(c :: int) {
+        if this.chunk_altered[c] then return
+        this.chunk_altered[c] is true
+        @push(this.altered, c)
     }
 
     # ---- text and ids
@@ -516,6 +690,10 @@ public struct Scene {
             this.touched[s] is false
             this.moved[s] is false
             @pop(this.changed)
+        }
+        while @length(this.altered) > 0 {
+            this.chunk_altered[this.altered[@length(this.altered) - 1]] is false
+            @pop(this.altered)
         }
         while @length(this.bereft) > 0 {
             this.lonely[this.bereft[@length(this.bereft) - 1]] is false

@@ -22,10 +22,129 @@ public function expectFresh(^scene :: Scene, ^kept :: Layout, root :: int, w :: 
         @assert(same(four(kept.box, s), four(fresh.box, s)), "{what}: box of {s} is {four(kept.box, s)}, not {four(fresh.box, s)}")
         @assert(same(four(kept.inside, s), four(fresh.inside, s)), "{what}: inside of {s} is {four(kept.inside, s)}, not {four(fresh.inside, s)}")
         @assert(same(four(kept.reach, s), four(fresh.reach, s)), "{what}: reach of {s} is {four(kept.reach, s)}, not {four(fresh.reach, s)}")
+        expectChunks(^scene, ^kept, s, what)
         if fresh.reach[s * 4 + 2] > fresh.reach[s * 4] then {
             @assert(same(@slice(kept.matrix, s * 6, 6), @slice(fresh.matrix, s * 6, 6)), "{what}: matrix of {s}")
         }
     }
+}
+
+# The chunks of a node's children hold each of them once, in order, and their
+# bounds are exactly those of what is in them.
+function expectChunks(^scene :: Scene, ^kept :: Layout, p :: int, what :: string) {
+    if scene.kind[p] == .Free then return
+    var count is 0
+    var child is scene.first[p]
+    var c is scene.firstChunk(p)
+    var before is NONE
+    while c != NONE {
+        @assert(scene.chunk_owner[c] == p and scene.chunk_prev[c] == before, "{what}: links of chunk {c}")
+        @assert(scene.chunk_first[c] == child, "{what}: start of chunk {c}")
+        @assert(scene.chunk_count[c] > 0 and scene.chunk_count[c] <= 64, "{what}: size of chunk {c}")
+        var x0 is 1000000.0
+        var y0 is 1000000.0
+        var x1 is 0.0
+        var y1 is 0.0
+        for i while i < scene.chunk_count[c] do i += 1 {
+            @assert(scene.chunk[child] == c, "{what}: {child} is in chunk {scene.chunk[child]}, not {c}")
+            const r is four(kept.reach, child)
+            if r[2] > r[0] then {
+                if r[0] < x0 then x0 is r[0]
+                if r[1] < y0 then y0 is r[1]
+                if r[2] > x1 then x1 is r[2]
+                if r[3] > y1 then y1 is r[3]
+            }
+            child is scene.next[child]
+            count += 1
+        }
+        const wanted is if x1 > x0 then [x0, y0, x1, y1] else [0.0, 0.0, 0.0, 0.0]
+        # A hidden list's chunks wait until it is shown.
+        const seen is kept.inside[p * 4 + 2] > kept.inside[p * 4]
+        @assert(not (seen and kept.stale[c]), "{what}: chunk {c} is stale but shown")
+        @assert(kept.stale[c] or same(four(kept.span, c), wanted), "{what}: chunk {c} spans {four(kept.span, c)}, not {wanted}")
+        before is c
+        c is scene.chunk_next[c]
+    }
+    if count > 0 then { @assert(child == NONE, "{what}: a child of {p} is in no chunk") }
+    else {
+        while child != NONE {
+            @assert(scene.chunk[child] == NONE, "{what}: {child} is in a chunk of its own")
+            count += 1
+            child is scene.next[child]
+        }
+        @assert(count <= 64, "{what}: {count} children and no chunks")
+    }
+}
+
+# The slow way to find what is under a point, to check the quick one.
+function hitSlowly(^scene :: Scene, ^l :: Layout, s :: int, px :: float, py :: float) returns int {
+    var c is scene.last[s]
+    while c != NONE {
+        const b is c * 4
+        if px >= l.box[b] and py >= l.box[b + 1] and px < l.box[b + 2] and py < l.box[b + 3] then return c
+        c is scene.prev[c]
+    }
+    return NONE
+}
+
+function draw(^seed :: int, count :: int) returns int {
+    seed is (seed * 1103515245 + 12345) % 2147483648
+    return seed // 65536 % count
+}
+
+# Long lists that grow, shrink, reorder and hide, checked after every frame.
+public function chunks(first_seed :: int) {
+    var seed is first_seed
+    var s is Scene.new()
+    var l is Layout.new()
+    const root is s.create(.Container, DESKTOP)
+    const one is s.create(.Container, DESKTOP)
+    const two is s.create(.Container, DESKTOP)
+    s.insert(root, one, -1)
+    s.insert(root, two, -1)
+    for turn while turn < 400 do turn += 1 {
+        const list is if draw(^seed, 3) == 0 then two else one
+        # Grow for a while, then shrink, and again.
+        const growing is turn // 100 % 2 == 0
+        const amount is 1 + draw(^seed, 12)
+        for k while k < amount do k += 1 {
+            const n is draw(^seed, s.slots())
+            const child is s.kind[n] == .Rect
+            const what is draw(^seed, 10)
+            if what < 4 and growing then {
+                const fresh is s.create(.Rect, DESKTOP)
+                s.setSize(fresh, @float(1 + draw(^seed, 20)), @float(1 + draw(^seed, 20)))
+                s.setPosition(fresh, @float(draw(^seed, 190)), @float(draw(^seed, 190)))
+                s.insert(list, fresh, if draw(^seed, 2) == 0 then -1 else draw(^seed, 80))
+            } else if what < 4 and child then s.remove(n)
+            else if what < 6 and child then s.setPosition(n, @float(draw(^seed, 260)) - 30.0, @float(draw(^seed, 190)))
+            else if what == 6 and child then s.insert(list, n, draw(^seed, 100) - 1)
+            else if what == 7 and child then s.setVisible(n, not s.visible[n])
+            else if what == 8 and draw(^seed, 20) == 0 then s.setVisible(list, not s.visible[list])
+            else if what == 9 and draw(^seed, 20) == 0 then s.setPosition(list, @float(draw(^seed, 20)), 0.0)
+        }
+        l.update(^s, root, 200.0, 200.0)
+        s.settle()
+        expectFresh(^s, ^l, root, 200.0, 200.0, "chunks {first_seed} turn {turn}")
+        const x is @float(draw(^seed, 200)) + 0.5
+        const y is @float(draw(^seed, 200)) + 0.5
+        const above is hitSlowly(^s, ^l, two, x, y)
+        const wanted is if above != NONE then above else hitSlowly(^s, ^l, one, x, y)
+        @assert(l.hitTest(^s, x, y) == wanted, "chunks {first_seed} turn {turn}: hit at {x}, {y}")
+    }
+    # Emptied one by one, a list keeps no chunks and their numbers are reused.
+    const used is s.chunkSlots()
+    while s.first[one] != NONE {
+        s.remove(s.first[one])
+    }
+    s.remove(two)
+    l.update(^s, root, 200.0, 200.0)
+    s.settle()
+    expectFresh(^s, ^l, root, 200.0, 200.0, "chunks {first_seed} emptied")
+    for i while i < used * 64 do i += 1 {
+        s.insert(one, s.create(.Rect, DESKTOP), -1)
+    }
+    @assert(used > 3 and s.chunkSlots() == used, "chunks {first_seed}: {used} chunks became {s.chunkSlots()}")
 }
 
 function expectBox(^scene :: Scene, root :: int, s :: int, wanted :: float[], what :: string) {

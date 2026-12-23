@@ -30,7 +30,7 @@
 
 - [x] Show only the damaged part of the window, not all of it.
 - [x] Lay out only what changed.
-- [ ] Split long flat lists into chunks, so painting can skip most of them.
+- [x] Split long flat lists into chunks, so painting can skip most of them.
 
 ## Next: apps
 

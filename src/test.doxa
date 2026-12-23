@@ -21,6 +21,9 @@ if wanted("index") then { scene_test.idIndex(1000); @print("index ok\n") }
 # Memcheck makes the long one take minutes.
 if wanted("short-index") then { scene_test.idIndex(150); @print("short index ok\n") }
 if wanted("layout") then { layout_test.run(); @print("layout ok\n") }
+each seed in [3, 55, 999] {
+    if wanted("chunks-{seed}") or @find(args, "chunks") > 0 then { layout_test.chunks(seed); @print("chunks {seed} ok\n") }
+}
 if wanted("markup") then { markup_test.run(); @print("markup ok\n") }
 if wanted("patch") then { patch_test.run(); @print("patch ok\n") }
 if wanted("paint") then { paint_test.run(); @print("paint ok\n") }

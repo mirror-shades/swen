@@ -3,7 +3,6 @@
 #
 #   full     everything is repainted
 #   small    one 20 pixel box, away from everything else, is repainted
-#   layout   nothing is: what following a change costs when none of it shows
 
 module host from "./host.zig"
 module paint from "./paint.doxa"
@@ -103,14 +102,8 @@ function measure(name :: string, item :: Item) {
         paint.refresh(^s, ^layout, root, W, H)
         @push(small, time.monotonic() - began)
     }
-    var layout :: int[] is []
-    for i while i < 101 do i += 1 {
-        const began is time.monotonic()
-        paint.refresh(^s, ^layout, root, W, H)
-        @push(layout, time.monotonic() - began)
-    }
     if not host.canvasOk() then @panic("cairo reported an error")
-    @print("{name}: full {median(full)} us, small {median(small)} us, layout {median(layout)} us\n")
+    @print("{name}: full {median(full)} us, small {median(small)} us\n")
 }
 
 @print("{ITEMS} of each on a 1280x720 canvas, median times\n")

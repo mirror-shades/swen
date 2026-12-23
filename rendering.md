@@ -27,8 +27,9 @@ repaint, and vary by about 10% between runs.
   the whole repainted area, however small its contents.
 - **Curved edges come next.** Rounding the corners makes a box more than four times
   dearer. That is the cost strips are meant to remove.
-- **A new renderer will not speed up small changes.** Repainting a 20-pixel box
-  among 1,000 takes 0.48 ms, and 0.46 ms of that is layout and damage.
+- **A new renderer would not have sped up small changes.** Repainting a 20-pixel box
+  among 1,000 took 0.48 ms, and 0.46 ms of that was layout and damage. Now that both
+  only follow what changed, it takes about 0.004 ms.
 
 ## Done: stop doing work nobody sees
 
@@ -49,8 +50,9 @@ slow, and that drawing is not why. These two come before strips.
       copied, about 5 ms for one word.
 - [x] **Lay out only what changed.** Positions and group bounds are kept between
       frames, and a group outside the damage is skipped with one check.
-- [ ] **Split long flat lists into chunks.** Painting still checks every child of a
-      group it enters, 180 us with 10,000.
+- [x] **Split long flat lists into chunks.** A run of up to 64 children is skipped with
+      one check. A list whose children have a `z` is still sorted and gone through
+      whole.
 
 ## Then: strips on the CPU
 

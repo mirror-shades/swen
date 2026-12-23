@@ -22,6 +22,11 @@ public struct Layout {
     public inside :: float[],
     public reach :: float[],
 
+    # The same as `reach` for a whole chunk of children (see Scene.chunk), and
+    # whether it must be worked out again before use.
+    public span :: float[],
+    public stale :: tetra[],
+
     root :: int,
     width :: float,
     height :: float,
@@ -41,6 +46,7 @@ public struct Layout {
     public function new() returns Layout {
         return $Layout {
             matrix is [], box is [], inside is [], reach is [],
+            span is [], stale is [],
             root is NONE, width is 0.0, height is 0.0,
             levels is [], level_next is [], waiting is [],
             sx0 is 0.0, sy0 is 0.0, sx1 is 0.0, sy1 is 0.0,
@@ -50,7 +56,7 @@ public struct Layout {
     # Follows the scene's changes. Returns what must be repainted as x0, y0,
     # x1, y1 per rectangle, in whole pixels.
     public method update(^scene :: Scene, root :: int, width :: float, height :: float) returns float[] {
-        this.grow(scene.slots())
+        this.grow(scene.slots(), scene.chunkSlots())
         var damage :: float[] is []
         if root != this.root or width != this.width or height != this.height then {
             this.start(^scene, root, width, height)
@@ -64,11 +70,23 @@ public struct Layout {
             const p is scene.bereft[i]
             if scene.kind[p] != .Free then this.wait(p, depthOf(^scene, p))
         }
+        for i while i < @length(scene.altered) do i += 1 {
+            const c is scene.altered[i]
+            const p is scene.chunk_owner[c]
+            this.stale[c] is true
+            if p != NONE then this.wait(p, depthOf(^scene, p))
+        }
         this.gather(^scene)
         return damage
     }
 
-    method grow(slots :: int) {
+    method grow(slots :: int, chunks :: int) {
+        while @length(this.stale) < chunks {
+            for k while k < 4 do k += 1 {
+                @push(this.span, 0.0)
+            }
+            @push(this.stale, true)
+        }
         while @length(this.waiting) < slots {
             for k while k < 6 do k += 1 {
                 @push(this.matrix, 0.0)
@@ -160,6 +178,7 @@ public struct Layout {
                 this.visit(^scene, c, s, c0, c1, c2, c3, ^damage)
                 c is scene.next[c]
             }
+            this.spoil(^scene, s)
         }
         this.collect(^scene, s)
     }
@@ -249,6 +268,7 @@ public struct Layout {
     # The node and everything under it is no longer seen.
     method hide(^scene :: Scene, s :: int, ^damage :: float[]) {
         this.vanish(s, ^damage)
+        this.spoil(^scene, s)
         var c is scene.first[s]
         while c != NONE {
             this.hide(^scene, c, ^damage)
@@ -266,30 +286,80 @@ public struct Layout {
         }
     }
 
+    # Every chunk of a node's children must be worked out again.
+    method spoil(^scene :: Scene, s :: int) {
+        var c is scene.firstChunk(s)
+        while c != NONE {
+            this.stale[c] is true
+            c is scene.chunk_next[c]
+        }
+    }
+
     # Works out `inside` from the children, then `reach`.
     method collect(^scene :: Scene, s :: int) {
-        var x0 is 0.0
-        var y0 is 0.0
-        var x1 is 0.0
-        var y1 is 0.0
-        var c is scene.first[s]
-        while c != NONE {
-            const r is c * 4
-            if this.reach[r + 2] > this.reach[r] then {
-                const first is x1 <= x0
-                if first or this.reach[r] < x0 then x0 is this.reach[r]
-                if first or this.reach[r + 1] < y0 then y0 is this.reach[r + 1]
-                if first or this.reach[r + 2] > x1 then x1 is this.reach[r + 2]
-                if first or this.reach[r + 3] > y1 then y1 is this.reach[r + 3]
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is 0.0
+        this.sy1 is 0.0
+        const head is scene.firstChunk(s)
+        if head == NONE then {
+            this.reachOf(^scene, scene.first[s], scene.slots())
+        } else {
+            var c is head
+            while c != NONE {
+                if this.stale[c] then this.measureChunk(^scene, c)
+                c is scene.chunk_next[c]
             }
+            this.sx0 is 0.0
+            this.sy0 is 0.0
+            this.sx1 is 0.0
+            this.sy1 is 0.0
+            c is head
+            while c != NONE {
+                const b is c * 4
+                this.include(this.span[b], this.span[b + 1], this.span[b + 2], this.span[b + 3])
+                c is scene.chunk_next[c]
+            }
+        }
+        const i is s * 4
+        this.inside[i] is this.sx0
+        this.inside[i + 1] is this.sy0
+        this.inside[i + 2] is this.sx1
+        this.inside[i + 3] is this.sy1
+        this.join(s)
+    }
+
+    method measureChunk(^scene :: Scene, c :: int) {
+        this.sx0 is 0.0
+        this.sy0 is 0.0
+        this.sx1 is 0.0
+        this.sy1 is 0.0
+        this.reachOf(^scene, scene.chunk_first[c], scene.chunk_count[c])
+        const b is c * 4
+        this.span[b] is this.sx0
+        this.span[b + 1] is this.sy0
+        this.span[b + 2] is this.sx1
+        this.span[b + 3] is this.sy1
+        this.stale[c] is false
+    }
+
+    # Widens sx0..sy1 by the reach of up to `count` siblings.
+    method reachOf(^scene :: Scene, start_ :: int, count :: int) {
+        var c is start_
+        for i while i < count and c != NONE do i += 1 {
+            const r is c * 4
+            this.include(this.reach[r], this.reach[r + 1], this.reach[r + 2], this.reach[r + 3])
             c is scene.next[c]
         }
-        const b is s * 4
-        this.inside[b] is x0
-        this.inside[b + 1] is y0
-        this.inside[b + 2] is x1
-        this.inside[b + 3] is y1
-        this.join(s)
+    }
+
+    method include(x0 :: float, y0 :: float, x1 :: float, y1 :: float) {
+        if x1 <= x0 then return
+        const none is this.sx1 <= this.sx0
+        if none or x0 < this.sx0 then this.sx0 is x0
+        if none or y0 < this.sy0 then this.sy0 is y0
+        if none or x1 > this.sx1 then this.sx1 is x1
+        if none or y1 > this.sy1 then this.sy1 is y1
     }
 
     method join(s :: int) {
@@ -320,10 +390,12 @@ public struct Layout {
         const was is before[2] > before[0]
         const now is this.reach[r + 2] > this.reach[r]
         var same is true
+        var moved is false
         for k while k < 4 do k += 1 {
             const edge is this.inside[i + k]
             const old is before[k]
             const fresh is this.reach[r + k]
+            if fresh != old then moved is true
             const low is k < 2
             # It held this edge in place and has let go, or sticks out past it.
             if was and not (now and fresh == old) then {
@@ -336,6 +408,11 @@ public struct Layout {
             }
         }
         if now and this.inside[i + 2] <= this.inside[i] then same is false
+        const c is scene.chunk[s]
+        if moved and c != NONE then {
+            this.stale[c] is true
+            same is false
+        }
         if not same then this.wait(p, depth - 1)
     }
 
@@ -379,6 +456,11 @@ public struct Layout {
         return meet(this.reach[b], this.reach[b + 1], this.reach[b + 2], this.reach[b + 3], x0, y0, x1, y1)
     }
 
+    public method spanMeets(c :: int, x0 :: float, y0 :: float, x1 :: float, y1 :: float) returns tetra {
+        const b is c * 4
+        return meet(this.span[b], this.span[b + 1], this.span[b + 2], this.span[b + 3], x0, y0, x1, y1)
+    }
+
     # The topmost node at a point, or NONE.
     public method hitTest(^scene :: Scene, px :: float, py :: float) returns int {
         if this.root == NONE then return NONE
@@ -398,9 +480,14 @@ public struct Layout {
                 } else {
                     var c is scene.last[s]
                     while c != NONE {
-                        const found is this.hit(^scene, c, px, py)
-                        if found != NONE then return found
-                        c is scene.prev[c]
+                        const part is scene.chunk[c]
+                        if part != NONE and not this.spanMeets(part, px, py, px, py) then {
+                            c is scene.prev[scene.chunk_first[part]]
+                        } else {
+                            const found is this.hit(^scene, c, px, py)
+                            if found != NONE then return found
+                            c is scene.prev[c]
+                        }
                     }
                 }
             }

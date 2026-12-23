@@ -8,10 +8,10 @@ numbers, and where it stands.
 | | Target | Now | |
 | --- | --- | --- | --- |
 | Doing nothing | no CPU at all | none measured | met |
-| Changing one word, 100 boxes | no more than Qt's 0.77 ms | 0.55 ms | met |
-| Changing one word, 10,000 boxes | at most twice the cost with 100 | 1.5 times | met |
-| The same, before the window | under 0.1 ms | 0.19 ms | **missed** |
-| Recolouring 1,000 boxes | half of the faster toolkit | 0.63 of GTK | **missed** |
+| Changing one word, 100 boxes | no more than Qt's 0.71 ms | 0.51 ms | met |
+| Changing one word, 10,000 boxes | at most twice the cost with 100 | 1.1 times | met |
+| The same, before the window | under 0.1 ms | 0.012 ms | met |
+| Recolouring 1,000 boxes | half of the faster toolkit | 0.54 of GTK | close |
 | Memory, 1,000 boxes | under 20 MB | 16 MB | met |
 | Input to screen | not set | not measured | |
 
@@ -26,15 +26,15 @@ the plus. Medians of three runs.
 
 | Boxes | | Start | Memory | Change one word | Recolour all |
 | --- | --- | --- | --- | --- | --- |
-| 100 | Swen | 66 | 14 MB | **0.4 + 0.2** | **2.5 + 0.5** |
-| | GTK 4 | 130 | 15 MB | 2.6 + 0.9 | 13.3 + 7.8 |
-| | Qt 6 | 70 | 23 MB | 0.6 + 0.2 | 5.5 + 0.8 |
-| 1,000 | Swen | 105 | 16 MB | **0.4 + 0.1** | **15.4 + 2.1** |
-| | GTK 4 | 182 | 18 MB | 9.8 + 0.8 | 21.9 + 5.8 |
-| | Qt 6 | 88 | 30 MB | 0.8 + 0.1 | 39.2 + 2.5 |
-| 10,000 | Swen | 448 | 43 MB | **0.7 + 0.2** | **43 + 2** |
-| | GTK 4 | 896 | 49 MB | 75.7 + 0.7 | 131 + 4 |
-| | Qt 6 | 451 | 48 MB | 2.3 + 0.1 | 5581 + 10 |
+| 100 | Swen | 71 | 14 MB | **0.4 + 0.1** | **2.0 + 0.4** |
+| | GTK 4 | 151 | 17 MB | 2.4 + 0.8 | 13.6 + 8.4 |
+| | Qt 6 | 68 | 23 MB | 0.6 + 0.1 | 4.3 + 0.5 |
+| 1,000 | Swen | 120 | 16 MB | **0.4 + 0.1** | **13.0 + 2.0** |
+| | GTK 4 | 261 | 20 MB | 9.9 + 0.8 | 22.4 + 5.4 |
+| | Qt 6 | 98 | 30 MB | 0.8 + 0.2 | 34.5 + 1.7 |
+| 10,000 | Swen | 424 | 44 MB | **0.4 + 0.2** | **41 + 2** |
+| | GTK 4 | 877 | 51 MB | 73.0 + 0.7 | 144 + 5 |
+| | Qt 6 | 525 | 48 MB | 2.5 + 0.2 | 5498 + 11 |
 
 **Compare within a size, not between sizes or days.** The processor changes speed as
 it runs, and the same figure can be two to three times higher in another run. The
@@ -46,9 +46,10 @@ order of the three stayed the same for changing one word.
 - **Keeping positions mattered most in big scenes.** Following one changed word among
   10,000 boxes takes about 3 us. Laying everything out took 18,264 us. The kept
   positions cost about 7 MB with 10,000 boxes.
-- **Going through long flat lists is what is left.** Painting one word takes 20 us
-  with 100 boxes and 180 us with 10,000, because every box is checked against the
-  damage.
+- **Chunks took the size of the scene out of small changes.** A list of more than 64
+  children is kept in chunks with their own bounds. Painting one word among 10,000
+  boxes took 180 us when every box was checked, and takes 8 us now.
+- **What is left is drawing itself**, which is what strips are for.
 - **Sending only the changed part mattered.** Swen used to copy the whole window for
   every change: one word among 100 boxes cost 3.4 + 2.2 ms, against 0.7 + 0.3 for Qt
   in the same run.
