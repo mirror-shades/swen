@@ -6,6 +6,10 @@ The client reads dirty rows and compares the resulting grid with the last frame.
 When the top 23 rows match the previous bottom 23 and several rows changed,
 it sends a single [ScrollText](../protocol.md#scrolltext) with the new bottom row.
 Other changes use SetText per changed row. The cursor is a separate rectangle.
+Only cells whose raw value changed are decoded again.
+The client reads all the output that is waiting before it renders, up to 64 KB, and
+sends no batch until Swen reports the last one as `Shown`. Meanwhile the terminal
+keeps taking output. See [the results](../performance.md#sending-only-what-can-be-seen).
 When the shifted rows keep their dimensions, layout updates only the bottom row.
 Swen can also reuse the previous frame's pixels for a one-line upward scroll.
 Rebuild Swen for protocol v4. Set `SWEN_TERMINAL_SET_TEXT=1` to use v3 with an
@@ -54,8 +58,8 @@ python3 compare/terminal.py --rounds 1 --frames 10
 ```
 
 The first command uses a real PTY, a scripted child and a mock Swen connection.
-The second compares every frame of a scrolling terminal with a full repaint, and takes
-half a minute. It needs what the Wayland benchmark needs.
+The second compares every frame of a terminal that scrolls by one line and by several with
+a full repaint, and takes about a minute. It needs what the Wayland benchmark needs.
 The benchmarks need Python 3, Pillow, Ghostty, and a built Swen and client.
 Use `--verbose` for Swen frame statistics, Ghostty logs and screenshots under
 `bin/`. Leave it off for timing.

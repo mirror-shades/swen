@@ -22,6 +22,8 @@ static GhosttyRenderState state;
 static GhosttyRenderStateRowIterator rows;
 static int swen, master;
 static bool scroll_text;
+// Swen has a batch that it has not yet reported as shown.
+static bool in_flight;
 
 #define VT(call)                                                                                   \
     do {                                                                                           \
@@ -121,6 +123,13 @@ static void connect_swen(void) {
 static void render(void) {
     static char previous[ROWS][COLS], current[ROWS][COLS];
     static size_t lengths[ROWS];
+    // The cells behind each row of text. Equal cells have equal codepoints, so
+    // only the others need a call into the library.
+    static GhosttyCell seen[ROWS][COLS];
+    static bool started;
+    if (!started)
+        memset(seen, 0xff, sizeof(seen));
+    started = true;
     uint32_t changed = 0;
     static uint32_t batch;
     static bool visible = true;
@@ -136,17 +145,29 @@ static void render(void) {
         if (y >= ROWS || cells.len != COLS)
             errx(1, "unexpected viewport");
         char *line = current[y];
-        size_t len = 0;
-        for (int x = 0; x < COLS; x++) {
-            uint32_t cp;
-            VT(ghostty_cell_get(cells.ptr[x], GHOSTTY_CELL_DATA_CODEPOINT, &cp));
-            line[x] = cp == 0 ? ' ' : cp >= 32 && cp < 127 ? (char)cp : '?';
-            if (line[x] != ' ')
-                len = x + 1;
+        if (!memcmp(cells.ptr, seen[y], sizeof(seen[y])))
+            continue;
+        // Rows come from top to bottom, so the one below is still the old one.
+        if (y + 1 < ROWS && !memcmp(cells.ptr, seen[y + 1], sizeof(seen[y]))) {
+            memcpy(line, previous[y + 1], COLS);
+            lengths[y] = lengths[y + 1];
+        } else {
+            size_t len = 0;
+            for (int x = 0; x < COLS; x++) {
+                if (cells.ptr[x] != seen[y][x]) {
+                    uint32_t cp;
+                    VT(ghostty_cell_get(cells.ptr[x], GHOSTTY_CELL_DATA_CODEPOINT, &cp));
+                    line[x] = cp == 0 ? ' ' : cp >= 32 && cp < 127 ? (char)cp : '?';
+                } else if (!line[x])
+                    line[x] = ' ';
+                if (line[x] != ' ')
+                    len = x + 1;
+            }
+            // Canonicalize blank cells so initially empty and erased rows agree.
+            memset(line + len, 0, COLS - len);
+            lengths[y] = len;
         }
-        // Canonicalize blank cells so initially empty and erased rows agree.
-        memset(line + len, 0, COLS - len);
-        lengths[y] = len;
+        memcpy(seen[y], cells.ptr, sizeof(seen[y]));
         if (memcmp(previous[y], line, COLS))
             changed |= 1u << y;
     }
@@ -195,6 +216,7 @@ static void render(void) {
     }
     if (used > 12) {
         finish();
+        in_flight = true;
         batch = (batch + 1) & INT32_MAX;
     }
     VT(ghostty_render_state_clean(state));
@@ -213,6 +235,8 @@ static bool input(void) {
             fprintf(stderr, "Swen rejected: %.*s\n", (int)n - 8, (char *)(body + 2));
         exit(1);
     }
+    if (le32toh(header[1]) == SHOWN)
+        in_flight = false;
     if (le32toh(header[1]) != EVENT || n < 12 || body[1] != 0)
         return true;
     if (le32toh(body[0]) == 7 && le32toh(body[2]) == n - 12)
@@ -254,11 +278,22 @@ int main(int argc, char **argv) {
     VT(ghostty_render_state_new(NULL, &state));
     VT(ghostty_render_state_row_iterator_new(NULL, &rows));
     struct pollfd fds[] = {{master, POLLIN, 0}, {swen, POLLIN, 0}};
+    // Bytes the terminal has taken since the last render.
+    size_t unseen = 0;
     for (;;) {
-        if (poll(fds, 2, -1) < 0) {
+        // Swen draws once per refresh. Output that comes before the last batch is
+        // on the screen only goes to the terminal, and the next batch has it all.
+        bool due = unseen && !in_flight;
+        if (poll(fds, 2, due ? 0 : -1) < 0) {
             if (errno == EINTR)
                 continue;
             err(1, "poll");
+        }
+        // One read gives 4 KB at most. A large redraw should not appear in parts,
+        // but a program that never pauses must not hold up the screen either.
+        if (due && (!fds[0].revents || unseen >= 65536)) {
+            render();
+            unseen = 0;
         }
         if (fds[1].revents && !input())
             break;
@@ -272,7 +307,7 @@ int main(int argc, char **argv) {
             if (n <= 0)
                 break;
             ghostty_terminal_vt_write(vt, buf, n);
-            render();
+            unseen += n;
         }
     }
     close(master);

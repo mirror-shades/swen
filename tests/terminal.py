@@ -2,6 +2,7 @@
 """Exercise the real PTY and libghostty-vt with a small Swen protocol peer."""
 import os
 from pathlib import Path
+import select
 import socket
 import struct
 import subprocess
@@ -27,12 +28,23 @@ def child():
     os.write(1, b"\r\n" + row(24))
     assert sys.stdin.buffer.read(1) == b"z"
     os.write(1, b"\r\n" + row(25) + b"\033[1;1H!")
+    for text in (b"\033[5;1Hone", b"\033[5;1Htwo", b"\033[6;1Hsix"):
+        assert sys.stdin.buffer.read(1) == b"h"
+        os.write(1, text)
     assert sys.stdin.buffer.read(1) == b"q"
 
 
-def packet(conn):
+def shown(conn, body):
+    conn.sendall(struct.pack("<II", 4, 103)+body[:4])
+
+
+def packet(conn, answer=True):
     size, kind = struct.unpack("<II", conn.recv(8, socket.MSG_WAITALL))
-    return kind, conn.recv(size, socket.MSG_WAITALL)
+    body = conn.recv(size, socket.MSG_WAITALL)
+    # As Swen does, or the client holds back what comes next.
+    if kind == 3 and answer:
+        shown(conn, body)
+    return kind, body
 
 
 def event(conn, kind, data):
@@ -74,6 +86,17 @@ def check(conn, version):
     print(f"v{version} one-line scroll: {len(sent)+12} bytes including framing")
     mixed = advance(b"z")
     assert mixed == rows(2)[:12] + b"!" + rows(2)[13:], "an edit was lost during scrolling"
+    # What comes before the last batch is on the screen goes into one batch.
+    event(conn, 7, struct.pack("<I", 1)+b"h")
+    kind, first = packet(conn, answer=False)
+    assert kind == 3 and first[4:] == struct.pack("<III", 1, 5, 75)+b"one"+row(6)[3:], first
+    for _ in range(2):
+        event(conn, 7, struct.pack("<I", 1)+b"h")
+        assert not select.select([conn], [], [], .2)[0], "a batch before the last was shown"
+    shown(conn, first)
+    kind, body = packet(conn)
+    assert kind == 3 and body[4:] == (struct.pack("<III", 1, 5, 75)+b"two"+row(6)[3:] +
+                                      struct.pack("<III", 1, 6, 75)+b"six"+row(7)[3:]), body
     event(conn, 7, struct.pack("<I", 1)+b"q")
 
 

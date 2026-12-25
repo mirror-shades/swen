@@ -33,6 +33,10 @@ def writer(path):
             elif step == b"s":
                 i += 1
                 data = b"\033[24;1H\r\n" + line(i)
+            elif step.isdigit():
+                n = int(step)
+                data = b"\033[24;1H" + b"".join(b"\r\n" + line(i + k) for k in range(1, n + 1))
+                i += n
             elif step == b"e":
                 data = b"\033[9;4Hedit %d\033[24;30H" % i
             else:
@@ -53,9 +57,11 @@ DEVICE = "/dev/dri/renderD128"
 # Long enough for a page to run out of room several times. Then the cursor goes and
 # comes back, and edits come between.
 STEPS = b"r" + b"s" * 30 + b"h" + b"s" * 10 + b"v" + b"sss" + b"e" + b"ssss" + b"hsvshsvs" + b"ese" + b"s" * 8
+# Several lines at once, in turn with one, which slides the page.
+LEAPS = b"r2s3ss4s5h2ss39s8v3ss2e5s4ssh3v2h9s7v8sse4e2ss9"
 
 
-def run(kind, scale):
+def run(kind, scale, steps):
     """The picture after every step, and the bytes moved in every frame with a scroll."""
     with tempfile.TemporaryDirectory(prefix="swen-frames-") as tmp, \
             terminal.wayland(tmp, DEVICE, scale) as (env, _), tempfile.TemporaryFile() as stats:
@@ -71,7 +77,7 @@ def run(kind, scale):
             def grab():
                 return subprocess.check_output(["grim", "-t", "ppm", "-"], env=env)
             time.sleep(.3)
-            for step in STEPS:
+            for step in steps:
                 conn.sendall(bytes([step]))
                 time.sleep(.12)
                 shot = grab()
@@ -93,23 +99,27 @@ def main():
         kinds.append("in place")
     else:
         print("no access to /dev/udmabuf: pages that the GPU reads in place are not tested")
-    cases = [(kind, scale) for scale in (2, 1) for kind in ["repaint"] + kinds]
-    with ThreadPoolExecutor(3) as pool:
+    cases = [(kind, scale, steps) for steps in (STEPS, LEAPS) for scale in (2, 1) for kind in ["repaint"] + kinds]
+    with ThreadPoolExecutor(4) as pool:
         results = dict(zip(cases, pool.map(lambda case: run(*case), cases)))
     good = True
-    for scale in (1, 2):
-        right, moved = results["repaint", scale]
-        assert not moved and len(set(right)) == len(STEPS), "the steps must all look different"
+    for steps, scale in [(steps, scale) for steps in (STEPS, LEAPS) for scale in (1, 2)]:
+        right, moved = results["repaint", scale, steps]
+        assert not moved and len(set(right)) == len(steps), "the steps must all look different"
         assert right[0].split(b"\n", 2)[1] == b"%d %d" % (720 * scale, 408 * scale)
         row = 17 * scale * 720 * scale * 4 * 1.1
         for kind in kinds:
-            shots, moved = results[kind, scale]
+            shots, moved = results[kind, scale, steps]
             wrong = [i for i, (a, b) in enumerate(zip(shots, right)) if a != b]
             slid = sum(b <= row for b in moved)
-            ok = not wrong and slid * 2 >= len(moved) > 40
+            scrolls = sum(chr(s) in "s23456789" for s in steps)
+            # After an edit the next scroll is painted anew.
+            reused = len(moved) >= scrolls * .7 and (steps == LEAPS or slid * 2 >= len(moved))
+            ok = not wrong and reused
             good = good and ok
-            print(f"scale {scale}, {kind}: {len(shots)} frames, {len(wrong)} differ {wrong[:5]}, "
-                  f"{slid} of {len(moved)} scrolls copied a row or less: {'ok' if ok else 'FAILED'}")
+            print(f"{'several lines' if steps == LEAPS else 'one line'}, scale {scale}, {kind}: {len(shots)} frames, "
+                  f"{len(wrong)} differ {wrong[:5]}, {len(moved)} of {scrolls} scrolls reused, "
+                  f"{slid} copied a row or less: {'ok' if ok else 'FAILED'}")
     return not good
 
 

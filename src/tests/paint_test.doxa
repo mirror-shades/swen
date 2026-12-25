@@ -452,7 +452,7 @@ public function run() {
 # Six lines fit this canvas. Move them three times before checking every
 # pixel against a fresh canvas. A cursor must never leave a copied trail.
 public function scroll() {
-    each mode in ["plain", "shift", "blocked", "variable", "cursor", "overlay", "edited", "paper", "sparse", "scaled", "doubled", "uneven"] {
+    each mode in ["plain", "shift", "blocked", "variable", "cursor", "overlay", "edited", "paper", "sparse", "scaled", "doubled", "uneven", "several", "far"] {
         # A line of 20 units has 25 pixels, 40, and 20.5.
         if mode == "scaled" then host.setScale(1.25)
         if mode == "doubled" then host.setScale(2.0)
@@ -479,9 +479,11 @@ function checkScroll(mode :: string) {
     s.setSize(cursor, 2.0, 20.0)
     s.setFill(cursor, rgba(255, 100, 20, 255))
     s.setPosition(cursor, 36.0, if mode == "overlay" or mode == "blocked" then 40.0 else 100.0)
-    s.setVisible(cursor, mode == "cursor" or mode == "doubled" or mode == "overlay" or mode == "blocked")
+    s.setVisible(cursor, mode == "cursor" or mode == "doubled" or mode == "far" or mode == "overlay" or mode == "blocked")
     s.insert(doc.desktop, cursor, -1)
     @assert(host.canvasOpen(W, H), "canvas")
+    # How many lines each step scrolls by.
+    const pace is if mode == "several" then 2 else if mode == "far" then 4 else 1
     const before is host.scrollCount()
     for step while step <= 3 do step += 1 {
         if mode == "sparse" and step > 0 then {
@@ -498,16 +500,16 @@ function checkScroll(mode :: string) {
             @assert(s.scrolled == doc.desktop, "missing page damage")
         } else {
             for y while y < 6 do y += 1 {
-                s.setBody(lines[y], "Line {step + y} gy")
+                s.setBody(lines[y], "Line {step * pace + y} gy")
             }
         }
         if mode == "edited" then s.setBody(lines[2], "edited {step}")
         if mode == "paper" then s.setFill(doc.desktop, rgba(30 + step, 60, 90, 255))
-        if mode == "cursor" or mode == "doubled" then s.setPosition(cursor, @float(20 + step), 100.0)
+        if mode == "cursor" or mode == "doubled" or mode == "far" then s.setPosition(cursor, @float(20 + step), 100.0)
         paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
     }
     const copied is host.scrollCount() - before
-    const expected is if mode == "plain" or mode == "shift" or mode == "variable" or mode == "cursor" or mode == "scaled" or mode == "doubled" then 3 else 0
+    const expected is if mode == "plain" or mode == "shift" or mode == "variable" or mode == "cursor" or mode == "scaled" or mode == "doubled" or mode == "several" or mode == "far" then 3 else 0
     @assert(copied == expected, "{mode}: copied {copied} times instead of {expected}")
     const partial is snapshot()
     @assert(host.canvasOpen(W, H), "canvas")

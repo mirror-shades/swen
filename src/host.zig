@@ -782,7 +782,10 @@ var line_overlay = false;
 // the first previous_keep scanlines survived that scroll unchanged.
 var previous_page: ?*Page = null;
 var previous_keep: i32 = 0;
-var matches = false;
+/// Bit k: every line so far is the one that was k lines further down.
+var shifts: u128 = 0;
+/// By how many lines the picture moved from `previous_page` to the one after it.
+var previous_shift: i32 = 0;
 var recorded: usize = 0;
 var scrolls: i64 = 0;
 var copy_lines = true;
@@ -840,7 +843,9 @@ pub fn beginLines(pitch: f64, paper: i64, size: f64, color: i64) bool {
     const step = whole(pitch * scale) orelse return false;
     if (step < 1 or step > canvas_h) return false;
     if (@mod(canvas_h, step) != 0 or @divExact(canvas_h, step) > @as(i32, lines.len)) return false;
-    matches = line_count != 0 and step == line_pitch and paper == line_paper and size == line_size and color == line_color;
+    const same = line_count != 0 and step == line_pitch and paper == line_paper and size == line_size and color == line_color;
+    // Bits 1 to line_count - 1.
+    shifts = if (same) (@as(u128, std.math.maxInt(u128)) >> @intCast(128 - line_count)) & ~@as(u128, 1) else 0;
     line_pitch = step;
     line_units = pitch;
     line_paper = paper;
@@ -865,9 +870,12 @@ pub fn recordLine(text: []const u8) bool {
         const l = &all[b];
         if (l.h != 0 and (baseline + l.top < 0 or baseline + l.top + l.h > line_pitch)) return false;
     }
-    if (matches and recorded + 1 < line_count) {
-        const old = &lines[recorded + 1];
-        matches = std.mem.eql(u8, old.bytes[0..old.len], text);
+    var left = shifts;
+    while (left != 0) : (left &= left - 1) {
+        const k: usize = @ctz(left);
+        if (recorded + k >= line_count) break;
+        const old = &lines[recorded + k];
+        if (!std.mem.eql(u8, old.bytes[0..old.len], text)) shifts &= ~(@as(u128, 1) << @intCast(k));
     }
     const row = &lines[recorded];
     @memcpy(row.bytes[0..text.len], text);
@@ -877,16 +885,20 @@ pub fn recordLine(text: []const u8) bool {
 }
 
 /// Return the first scanline still needing paint. A cursor in the old
-/// bottom row must not be copied into the next-to-last row.
-pub fn endLines(overlay: bool) i64 {
+/// bottom row must not be copied along with it. `changed` is how many lines
+/// would be painted otherwise.
+pub fn endLines(overlay: bool, changed: i64) i64 {
     if (recorded < 4 or recorded != @as(usize, @intCast(@divExact(canvas_h, line_pitch)))) {
         forgetLines();
         return 0;
     }
-    const keep = canvas_h - line_pitch * @as(i32, if (line_overlay) 2 else 1);
+    // The smallest shift that fits keeps the most lines.
+    const shift: i32 = if (shifts == 0) 0 else @ctz(shifts);
+    const keep = canvas_h - line_pitch * (shift + @as(i32, if (line_overlay) 1 else 0));
     line_count = recorded;
     line_overlay = overlay;
-    if (!matches) {
+    // On a page that is mostly blank a far shift may fit where few lines changed.
+    if (shift == 0 or shift >= changed or keep <= 0) {
         previous_page = null;
         return 0;
     }
@@ -907,15 +919,17 @@ pub fn endLines(overlay: bool) i64 {
     if (page) |p| {
         if (p.busy) return 0;
         if (p == source_page) {
-            if (slidePage(p, line_pitch)) retained = keep;
+            // Only by one line: every other step would need its own buffers.
+            if (shift == 1 and slidePage(p, line_pitch)) retained = keep;
         } else {
             // Sway commonly holds the last page until the next commit.
             // Slide the released page by two lines and copy just the gap.
             // previous_keep excludes any old cursor that needed repainting.
-            if (p == older and slidePage(p, 2 * line_pitch))
+            if (p == older and shift == 1 and previous_shift == 1 and slidePage(p, 2 * line_pitch))
                 retained = @min(keep, previous_keep - line_pitch);
             previous_page = source_page;
             previous_keep = keep;
+            previous_shift = shift;
         }
     }
     const width = @as(usize, @intCast(canvas_w));
@@ -924,12 +938,12 @@ pub fn endLines(overlay: bool) i64 {
             // Wayland pages have the same pitch and own their row padding.
             const n = target.stride * @as(usize, @intCast(keep - retained));
             const dst = target.stride * @as(usize, @intCast(retained));
-            const src = source.stride * @as(usize, @intCast(retained + line_pitch));
+            const src = source.stride * @as(usize, @intCast(retained + shift * line_pitch));
             @memmove(target.px[dst..][0..n], source.px[src..][0..n]);
         } else {
             var y: i32 = 0;
             while (y < keep) : (y += 1) {
-                @memcpy(target.run(y, 0, canvas_w), source.run(y + line_pitch, 0, canvas_w));
+                @memcpy(target.run(y, 0, canvas_w), source.run(y + shift * line_pitch, 0, canvas_w));
             }
         }
     }
@@ -1425,6 +1439,23 @@ const pixels = struct {
         @memcpy(to[i..], last[0 .. to.len - i]);
     }
 
+    /// As `blend`, with the coverage spread to the channels already.
+    pub inline fn stamp(to: []u32, color: Wide, cover: []const u32) void {
+        var i: usize = 0;
+        while (i + four <= to.len) : (i += four) to[i..][0..four].* = press(to[i..][0..four].*, color, cover[i..][0..four].*);
+        // One pixel at a time for the rest: at most three.
+        while (i < to.len) : (i += 1) {
+            if (cover[i] == 0) continue;
+            to[i] = press(@splat(to[i]), color, @splat(cover[i]))[0];
+        }
+    }
+
+    inline fn press(there: [four]u32, color: Wide, k: [four]u32) [four]u32 {
+        const s = over255(color *% widen(k));
+        const alpha: Wide = @shuffle(u16, s, undefined, [16]i32{ 3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15 });
+        return narrow(s +% over255(widen(there) *% (@as(Wide, @splat(255)) -% alpha)));
+    }
+
     /// Keeps what is there only as far as it is covered, and brings back what `was`
     /// there for the rest.
     pub fn mix(to: []u32, was: []const u32, cover: []const u8) void {
@@ -1518,7 +1549,9 @@ const Letter = struct {
     top: i32 = 0,
     w: i32 = 0,
     h: i32 = 0,
-    cover: []u8 = &.{},
+    /// The coverage of each pixel four times over, once for each channel: spreading it
+    /// was most of the work of drawing a letter.
+    cover: []u32 = &.{},
 };
 /// Bytes in all letters.
 var letter_bytes: usize = 0;
@@ -1633,10 +1666,12 @@ fn drawLetter(f: *ScaledFont, letter: u8) Letter {
             l.top += ink.y0;
             const wide: usize = @intCast(l.w);
             const high: usize = @intCast(l.h);
-            l.cover = memory.alloc(u8, wide * high) catch return l;
-            letter_bytes += l.cover.len;
+            l.cover = memory.alloc(u32, wide * high) catch return l;
+            letter_bytes += l.cover.len * @sizeOf(u32);
             const first = @as(usize, @intCast(ink.y0)) * stride + @as(usize, @intCast(ink.x0));
-            for (0..high) |i| @memcpy(l.cover[i * wide ..][0..wide], from[first + i * stride ..][0..wide]);
+            for (0..high) |i| {
+                for (l.cover[i * wide ..][0..wide], from[first + i * stride ..][0..wide]) |*to, v| to.* = @as(u32, v) * 0x01010101;
+            }
         }
     }
     l.state = .usable;
@@ -1704,6 +1739,7 @@ fn drawLetters(f: *ScaledFont, text: []const u8, ink: u32) bool {
     const y: i32 = whole(@round(matrix[5] + f.ascent)) orelse return false;
     const all = lettersFor(f, text) orelse return false;
     ownTurn();
+    const color = pixels.spread(ink);
     for (text) |b| {
         const l = &all[b];
         const left = x + l.left;
@@ -1716,7 +1752,7 @@ fn drawLetters(f: *ScaledFont, text: []const u8, ink: u32) bool {
         var at = seen.y0;
         while (at < seen.y1) : (at += 1) {
             const start: usize = @intCast((at - from.y0) * l.w + seen.x0 - from.x0);
-            pixels.blend(target.run(at, seen.x0, seen.x1), ink, l.cover[start..][0..wide]);
+            pixels.stamp(target.run(at, seen.x0, seen.x1), color, l.cover[start..][0..wide]);
         }
     }
     return true;

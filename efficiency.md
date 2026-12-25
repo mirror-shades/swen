@@ -103,7 +103,8 @@ boxes 1.4 ms in place of 9.4, or in rounded clips 2.1 in place of 14.1
 - [x] **Keep the corners.** The edge of a rounded box depends only on its radius, so Cairo
       draws it once and it is used for every box.
 - [x] **Keep the letters.** The same for each ASCII letter of a font and size. This also
-      measures text by adding up widths. At most 2 MB, and fonts up to 72 pixels.
+      measures text by adding up widths. At most 2 MB, and fonts up to 72 pixels. Their coverage is
+      kept [once per channel](performance.md#scrolling-by-several-lines).
 - [x] **Clips without Cairo**, more than was planned: rounded, turned and between pixels. Keep
       the pixels under the edge, draw the contents, and mix the edge back. So what is inside a
       clip or a fading group is drawn directly as well.
@@ -144,9 +145,10 @@ what is left does not depend on the number of boxes (step 6).
 
 ### 4. Scroll and move windows without drawing again
 
-- [x] **Reuse text rows on a full-window scroll.** For a single line upward,
-      Swen can [copy the previous pixels](performance.md#reusing-scrolled-lines) and
-      draw the new line. Other scroll distances and general scenes remain open.
+- [x] **Reuse text rows on a full-window scroll.** Swen can
+      [copy the previous pixels](performance.md#reusing-scrolled-lines) and draw the new
+      lines, [however many there are](performance.md#scrolling-by-several-lines). Scrolling
+      down and general scenes remain open.
 - [x] **Send only the new text row.** [ScrollText](performance.md#sending-one-row)
       cut the terminal scroll batch from 2,100 to 103 bytes and saved another
       14% of CPU including Sway.

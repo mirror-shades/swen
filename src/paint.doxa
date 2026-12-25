@@ -28,7 +28,7 @@ function toPixels(^areas :: float[]) {
     }
 }
 
-# A flat page of text may have scrolled up a line. The host compares the
+# A flat page of text may have scrolled up by some lines. The host compares the
 # actual strings and ink with the previous frame. Never take pixels from
 # beneath an overlapping app, or carry an overlay along with the text.
 # -1 discards the previous page, 0 remembers this one for next time. More is how many
@@ -52,6 +52,8 @@ function scrollLines(^scene :: Scene, ^layout :: Layout, root :: int, width :: f
     const size is scene.detail[first]
     const ink is scene.color[first]
     if not host.beginLines(pitch, scene.color[page], size, ink) then return -1
+    # How many lines a full repaint would draw.
+    const changed is if scene.scrolled != NONE then 128 else @length(scene.changed)
     var y is 0.0
     var s is first
     while s != NONE and scene.kind[s] == .Text {
@@ -62,11 +64,11 @@ function scrollLines(^scene :: Scene, ^layout :: Layout, root :: int, width :: f
         s is scene.next[s]
     }
     if y != height then return -1
-    if s == NONE then return host.endLines(false)
+    if s == NONE then return host.endLines(false, changed)
     # A trailing cursor is harmless if confined to the newly exposed line.
     if scene.next[s] != NONE or scene.kind[s] != .Rect or scene.turn[s] != NONE or scene.first[s] != NONE then return -1
     if scene.visible[s] and scene.y[s] < height - pitch then return -1
-    return host.endLines(scene.visible[s])
+    return host.endLines(scene.visible[s], changed)
 }
 
 # Brings the canvas up to date and returns the rectangles that were repainted,
