@@ -61,7 +61,7 @@ function addItem(^s :: Scene, root :: int, item :: Item, i :: int) {
     }
 }
 
-# The middle of a list of times, in microseconds.
+# The middle of a list of times, in nanoseconds.
 function median(times :: int[]) returns int {
     var sorted :: int[] is []
     each t in times {
@@ -74,7 +74,7 @@ function median(times :: int[]) returns int {
         }
         sorted[i] is t
     }
-    return sorted[@length(sorted) // 2] // 1000
+    return sorted[@length(sorted) // 2]
 }
 
 function measure(name :: string, item :: Item) {
@@ -103,7 +103,7 @@ function measure(name :: string, item :: Item) {
         @push(small, time.monotonic() - began)
     }
     if not host.canvasOk() then @panic("cairo reported an error")
-    @print("{name}: full {median(full)} us, small {median(small)} us\n")
+    @print("{name}: full {median(full) // 1000} us, small {median(small) // 1000} us\n")
 }
 
 @print("{ITEMS} of each on a 1280x720 canvas, median times\n")
@@ -113,3 +113,38 @@ measure("text labels", .Text)
 measure("boxes in rounded clips", .Clipped)
 measure("translucent boxes", .Faded)
 measure("translucent groups of two", .Group)
+
+# Isolate Layout.update from the PTY, text measurement, painting and display.
+# Alternate the two damage lists on the same fixed-width terminal grid.
+function scrollLayout() {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const page is add(^s, .Rect, NONE, 0.0, 0.0, 720.0, 408.0, 255)
+    var rows :: int[] is []
+    for y while y < 24 do y += 1 {
+        const row is add(^s, .Text, page, 0.0, @float(y * 17), 0.0, 0.0, 0)
+        s.setMeasured(row, 675.0, 17.0)
+        @push(rows, row)
+    }
+    layout.update(^s, page, 720.0, 408.0)
+    s.settle()
+    var all :: int[] is []
+    var one :: int[] is []
+    for i while i < 602 do i += 1 {
+        if i % 2 == 0 then {
+            each row in rows { s.touch(row) }
+        } else {
+            s.scrolled is page
+            s.touch(rows[23])
+        }
+        const began is time.monotonic()
+        const damage is layout.update(^s, page, 720.0, 408.0)
+        const elapsed is time.monotonic() - began
+        @assert(@length(damage) == 4 and damage[1] == 0.0 and damage[3] == 408.0, "missing scroll damage")
+        if i % 2 == 0 then @push(all, elapsed) else @push(one, elapsed)
+        s.settle()
+    }
+    @print("scroll layout: all rows {median(all)} ns, bottom row {median(one)} ns\n")
+}
+
+scrollLayout()

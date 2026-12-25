@@ -1,0 +1,4 @@
+root {
+    system {}
+    desktop { size (720, 408) background (40, 44, 52, 255) }
+}

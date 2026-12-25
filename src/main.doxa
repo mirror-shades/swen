@@ -22,6 +22,7 @@ options:
   --size WxH    the screen size markup sees (default: 1280x720; run: the display)
   --scale N     shot: pixels to a unit, such as 2 or 1.25 (run: the screen's)
   --stats       print a line for every frame drawn
+  --no-scroll-copy  repaint even when the previous lines can be reused
   --hz N        draw at most N frames a second (default: as many as the screen
                 shows); 0 draws every change by itself
   --launcher P  the program that control+alt+space starts
@@ -67,6 +68,8 @@ function readOptions() returns Options {
         const arg is args[i]
         if arg == "--stats" then {
             o.stats is true
+        } else if arg == "--no-scroll-copy" then {
+            host.disableScrollCopy()
         } else if arg == "--hz" then {
             i += 1
             const rate is if i < @length(args) then args[i] else ""
@@ -348,6 +351,7 @@ function larger(a :: int, b :: int) returns int {
 # Draws a frame and puts what changed on the screen.
 function draw(^session :: Session, ^scene :: Scene, ^layout :: Layout, root :: int) {
     const began is time.monotonic()
+    if session.stats then host.profileFrame()
     const damage is paint.refresh(^scene, ^layout, root, session.w, session.h)
     for d while d < @length(damage) do d += 4 {
         host.upload(damage[d], damage[d + 1], damage[d + 2], damage[d + 3])
@@ -357,7 +361,7 @@ function draw(^session :: Session, ^scene :: Scene, ^layout :: Layout, root :: i
     session.frames += 1
     if session.stats then {
         const us is (time.monotonic() - began) // 1000
-        @print("frame {session.frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {us} us\n")
+        @print("frame {session.frames}: {scene.count()} nodes, {@length(damage) // 4} damaged, {host.scrollCount()} scroll copies so far, move {host.moveBytes()} bytes in {host.moveTime()} ns, submit {host.submitTime()} ns, {us} us\n")
     }
 }
 

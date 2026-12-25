@@ -91,6 +91,39 @@ not whole, damage grows to whole pixels.
 
 ## Messages
 
+The current wire version is 4. Swen accepts version 3 clients as well and
+echoes the requested version in `Welcome`. The first eleven patch codes are
+unchanged. Only a connection that requested v4 may use code 12.
+
+### ScrollText
+
+`protocol.scrollText(first, count, bottom)` shifts the bodies of consecutive
+text siblings up by one in document order. The first body drops out, the last
+becomes `bottom`, and each node keeps its id, style and geometry. Swen checks
+all 2–128 siblings, their owner, and the net text limit before changing any
+of them. An invalid range rejects just that op. Later ops in the same batch
+see the updated rows after a successful scroll.
+
+On the wire, write the following fields in order inside a `Batch`. All integers
+are little-endian, and the length counts UTF-8 bytes.
+
+| Field | Encoding |
+| --- | --- |
+| Op code | i32, 12 |
+| First row | i32 id or -1 followed by the usual length-prefixed name |
+| New bottom row | u32 length followed by the text |
+| Row count | i32 including both endpoints |
+
+As with `InsertChild`, the integer argument follows the text. The
+operation also works when pixel copying is unavailable. Swen swaps text pool
+descriptors, reuses measurements at the same font size when valid and always
+remeasures the newly supplied row. For one whole page of text per frame,
+optionally followed by a cursor rectangle, shifted rows with unchanged
+dimensions share the page's cached damage bounds. Rows whose sizes change
+still get individual layout updates.
+
+### Message types
+
 | From the app | |
 | --- | --- |
 | `Hello` | Protocol version and the app's name |

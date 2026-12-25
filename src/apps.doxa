@@ -63,10 +63,11 @@ function handle(^scene :: Scene, root :: int, peer :: int, kind :: int) returns 
         const version is wire.takeInt()
         wire.takeText()
         if not wire.takenWhole() then return false
-        if version != protocol.VERSION then return false
+        if version != protocol.VERSION and version != protocol.PREVIOUS then return false
+        wire.setVersion(peer, version)
         const desktop is scene.first[root]
         wire.begin(peer, protocol.WELCOME)
-        wire.putInt(protocol.VERSION)
+        wire.putInt(version)
         wire.putInt(@int(scene.w[desktop]))
         wire.putInt(@int(scene.h[desktop]))
         wire.putInt(APP_NODES)
@@ -84,7 +85,7 @@ function handle(^scene :: Scene, root :: int, peer :: int, kind :: int) returns 
     if kind == protocol.BATCH then {
         const number is wire.takeInt()
         if wire.spoiled() or number < 0 then return false
-        const errors is protocol.applyBatch(^scene, owner)
+        const errors is protocol.applyVersion(^scene, owner, wire.versionOf(peer))
         if not wire.takenWhole() then return false
         each error at i in errors {
             if i < MAX_REPORTS then reject(peer, number, error)

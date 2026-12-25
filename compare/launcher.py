@@ -238,4 +238,5 @@ def main():
         print(f"{title:34}{cells[0]:>24}{cells[1]:>24}")
 
 
-main()
+if __name__ == "__main__":
+    main()

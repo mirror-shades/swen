@@ -1,7 +1,7 @@
 # Turns the scene into drawing calls, touching only what was damaged.
 
 module host from "./host.zig"
-import Scene, Kind, NONE from "./scene.doxa"
+import Scene, Kind, NONE, FRAME from "./scene.doxa"
 import Layout, paintOrder from "./layout.doxa"
 
 # Measures the text nodes whose text or size changed.
@@ -28,13 +28,64 @@ function toPixels(^areas :: float[]) {
     }
 }
 
+# A flat page of text may have scrolled up a line. The host compares the
+# actual strings and ink with the previous frame. Never take pixels from
+# beneath an overlapping app, or carry an overlay along with the text.
+# -1 discards the previous page, 0 remembers this one for next time. More is how many
+# lines of pixels are in place already.
+function scrollLines(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) returns int {
+    # A sparse edit is already cheap. Do not scan its siblings.
+    if (scene.scrolled == NONE and @length(scene.changed) < 4) or scene.stacked[root] or scene.opacity[root] != 1.0 then return -1
+    if scene.kind[root] != .Container or scene.clip[root] or scene.turn[root] != NONE or scene.x[root] != 0.0 or scene.y[root] != 0.0 or not scene.visible[root] then return -1
+    var page is scene.last(root)
+    # The focus frame of a full-window app lies outside the canvas.
+    while page != NONE and scene.owner[page] == FRAME {
+        if layout.reachMeets(^scene, page, 0.0, 0.0, width, height) then return -1
+        page is scene.prev[page]
+    }
+    if page == NONE or scene.kind[page] != .Rect or scene.stacked[page] or scene.turn[page] != NONE then return -1
+    if scene.x[page] != 0.0 or scene.y[page] != 0.0 or scene.w[page] != width or scene.h[page] != height then return -1
+    if not scene.visible[page] or scene.opacity[page] != 1.0 or scene.detail[page] != 0.0 or scene.color[page] % 256 != 255 then return -1
+    const first is scene.first[page]
+    if first == NONE or scene.kind[first] != .Text or scene.next[first] == NONE then return -1
+    const pitch is scene.y[scene.next[first]]
+    const size is scene.detail[first]
+    const ink is scene.color[first]
+    if not host.beginLines(pitch, scene.color[page], size, ink) then return -1
+    var y is 0.0
+    var s is first
+    while s != NONE and scene.kind[s] == .Text {
+        if scene.x[s] != 0.0 or scene.y[s] != y or scene.detail[s] != size or scene.color[s] != ink then return -1
+        if scene.turn[s] != NONE or not scene.visible[s] or scene.opacity[s] != 1.0 or scene.first[s] != NONE then return -1
+        if not host.recordLine(scene.body(s)) then return -1
+        y += pitch
+        s is scene.next[s]
+    }
+    if y != height then return -1
+    if s == NONE then return host.endLines(false)
+    # A trailing cursor is harmless if confined to the newly exposed line.
+    if scene.next[s] != NONE or scene.kind[s] != .Rect or scene.turn[s] != NONE or scene.first[s] != NONE then return -1
+    if scene.visible[s] and scene.y[s] < height - pitch then return -1
+    return host.endLines(scene.visible[s])
+}
+
 # Brings the canvas up to date and returns the rectangles that were repainted,
 # four numbers each.
 public function refresh(^scene :: Scene, ^layout :: Layout, root :: int, width :: float, height :: float) returns float[] {
     measure(^scene)
     var damage is layout.update(^scene, root, width, height)
     toPixels(^damage)
+    const keep is if @length(damage) > 0 then scrollLines(^scene, ^layout, root, width, height) else -1
+    if keep < 0 then host.forgetLines()
     scene.settle()
+    if keep > 0 then {
+        # Paint only the exposed strip, but present the entire changed page.
+        const top is @float(keep) / host.scaleNow()
+        host.paintBegin(0.0, top, width, height, true)
+        paint(^scene, ^layout, root, 0.0, top, width, height)
+        host.paintEnd()
+        return [0.0, 0.0, width, height]
+    }
     # One pass per rectangle: Cairo is several times slower when it clips to a
     # shape made of many.
     for d while d < @length(damage) do d += 4 {

@@ -418,3 +418,198 @@ What to keep in mind:
   starts its launcher when it sees the shortcut.
 - **This is X11.** [Above](#on-the-real-desktop-2026-12-23) is the start under Hyprland. Rofi
   shown by Swen is still to come (protocol.md).
+
+## Terminal experiment
+
+The first comparison below predates [pixel reuse for scrolling](#reusing-scrolled-lines).
+
+[Run the client and comparison](terminal/readme.md). The same program running
+on a PTY writes plain ASCII to Ghostty 1.4.0-arch2 or to a Swen client using
+libghostty-vt 1.1.0. Both show 80 columns and 24 rows in Liberation Mono at
+720×408 pixels, with the cursor hidden. Swen retains one text node per row.
+Its client uses the library's dirty rows to choose which lines to read.
+
+`python3 compare/terminal.py --wayland`, Intel i7-7500U with integrated graphics,
+private headless Sway 1.12, GLES2, direct scanout disabled. Each cell below
+reports milliseconds per requested update, including Sway. CPU results show
+the median and range of three rounds. GPU results show the median DRM render
+engine time. The two clocks can overlap.
+
+| PTY output | Swen CPU | Ghostty CPU | Swen GPU | Ghostty GPU |
+| --- | ---: | ---: | ---: | ---: |
+| Change six characters | 2.12 (1.93–2.12) | 4.22 (3.94–4.64) | 0.047 | 1.190 |
+| Scroll up one line | 5.46 (5.26–6.32) | 4.94 (4.54–5.43) | 0.207 | 1.220 |
+| Rewrite the 24 rows | 4.84 (4.49–5.40) | 5.54 (4.73–6.11) | 0.214 | 1.261 |
+
+Private memory after the workloads was **12.0 MiB** for the Swen window and
+client together and **58.2 MiB** for Ghostty. This sums private clean and dirty
+pages, excluding Sway, the writer and shared pages. It does not measure all
+graphics allocations.
+
+Each round has 60 updates per workload, spaced about 50 ms apart after warmup.
+The order of the terminals alternates. Screenshots check row changes before
+each workload, outside the timed interval. The benchmark counts requests,
+without a presentation fence per frame. It measures resource use at this pace,
+leaving latency, missed frames and sustained throughput open. The writer's CPU
+is excluded. In Swen all measured render-engine time was in Sway.
+
+The six-character change consistently took about half the CPU in Swen. Scroll
+and full-page CPU ranges overlap, and the order changed in shorter trials.
+Both made Swen repaint almost the whole window in this run. The Swen
+prototype currently omits styled text, Unicode rendering and many of
+Ghostty's interactive features.
+
+### Reusing scrolled lines
+
+Before ScrollText, we compared the same one-line scroll with copying enabled,
+with `--no-scroll-copy`, and in Ghostty. The order rotated over three rounds of 60 requests per program. Each request adds a line at the
+bottom of the 80×24 terminal, about 50 ms apart. Same Intel GPU, private Sway
+and font as above. The cursor is hidden.
+
+| Mode | Terminal CPU | CPU including Sway (range) | GPU including Sway | Private memory |
+| --- | ---: | ---: | ---: | ---: |
+| Swen copying | 2.27 ms | 3.24 ms (2.82–3.32) | 0.218 ms | 12.4 MiB |
+| Swen repainting | 4.49 ms | 5.55 ms (5.02–5.56) | 0.208 ms | 12.4 MiB |
+| Ghostty | 4.42 ms | 5.38 ms (4.46–5.45) | 1.173 ms | 57.9 MiB |
+
+The combined CPU median fell **42%** with copying and was **40%** below
+Ghostty's. Swen's own GPU cost remained zero on the render engine. Sway still
+had to display the whole changed surface. The test measures work per request.
+Latency and peak frame rates remain unmeasured. Each column takes its median
+independently. The terminal column includes both Swen processes.
+
+After timing, each run captured the screen, cleared it and drew the expected
+rows from scratch. All nine comparisons matched every RGB byte. A separate
+`--verbose` run showed 11 copies in 11 scrolls and zero with copying disabled.
+
+Swen checks for an exact match between the new lines and the previous lines
+one row down, including font, color and background. It copies 23 rows directly
+from the previous canvas or Wayland buffer, then paints the newly exposed row.
+If the previous bottom row contained the cursor, it repaints the last two rows
+to avoid carrying the cursor upward.
+
+This path applies to opaque, full-window, evenly spaced ASCII text (at first only at
+scale 1, now [at others too](#scrolling-at-scale-2)),
+with at most 128 rows and 256 bytes per row. Sparse edits skip the scan and
+invalidate the saved rows. Unsupported layouts, overlapping content, glyphs
+that extend outside their rows and larger scroll steps use ordinary damage
+painting. In this first comparison the app sent each changed row separately.
+
+### Sending one row
+
+Run `python3 compare/terminal.py --scroll-compare --rounds 4` for the four-way
+comparison. Each mode ran once in each position, with 60 timed one-line scrolls
+per round on the same 80×24 Wayland setup above. The cursor was hidden and
+updates came about 50 ms apart. The three Swen modes used the same binaries.
+
+| Mode | Terminal CPU | CPU including Sway (range) | GPU including Sway | Private memory |
+| --- | ---: | ---: | ---: | ---: |
+| Swen, ScrollText and pixel copy | 1.881 ms | **2.795 ms** (2.737–2.862) | 0.218 ms | 12.0 MiB |
+| Swen, SetText and pixel copy | 2.313 ms | 3.264 ms (3.166–3.408) | 0.218 ms | 12.1 MiB |
+| Swen, SetText and repaint | 4.629 ms | 5.652 ms (5.082–6.337) | 0.211 ms | 12.0 MiB |
+| Ghostty | 3.909 ms | 4.807 ms (3.966–5.366) | 1.146 ms | 57.9 MiB |
+
+With pixel copying already enabled, ScrollText reduced combined CPU per
+request by **14%** and left GPU time unchanged. Combined CPU was **42%**
+below Ghostty's for this workload. These are medians of work per request.
+They do not measure input latency or maximum throughput. All 16 final
+screens matched a fresh rendering of the expected rows byte for byte.
+
+For a 75-character ASCII line, `python3 tests/terminal.py` measured **103 bytes**
+per scroll batch over a mock connection, down from **2,100 bytes** for 24
+SetText operations. Swen rotates the stored text and reuses valid measurements
+while this build still visited each affected row in layout. The terminal falls back to
+SetText when the previous rows do not match the shift exactly.
+
+### Laying out one row
+
+For a full page of fixed-width lines, ScrollText now queues only the bottom
+row for layout. Swen uses the previous bounds of the page's children for
+damage. If a shifted row changes size or needs measuring, Swen queues it too.
+The optimization applies to one page per frame, with an optional trailing
+cursor rectangle. The scene still shifts the text descriptors and the renderer
+still checks each row before copying pixels.
+
+We saved the previous ScrollText build and ran
+`python3 compare/terminal.py --layout-compare bin/swen-before-layout --rounds 6`.
+Each mode appeared twice in each position. Each round requested 60 one-line
+scrolls per mode on the same 80×24 Wayland setup. All 18 final screens
+matched fresh renders byte for byte.
+
+| Mode | Terminal CPU | CPU including Sway (range) | GPU including Sway | Private memory |
+| --- | ---: | ---: | ---: | ---: |
+| Swen, bottom row | 1.915 ms | 2.847 ms (2.532–2.918) | 0.231 ms | 12.4 MiB |
+| Swen, all rows | 1.952 ms | 2.906 ms (2.480–2.999) | 0.226 ms | 12.4 MiB |
+| Ghostty | 4.051 ms | 4.954 ms (4.413–5.099) | 1.227 ms | 58.0 MiB |
+
+Swen used **43% less CPU** and **81% less GPU render time** per request than
+Ghostty here. The new build's median combined CPU was 2% below the previous
+build's. It won four of six rounds, with enough variation to leave the size
+of any end-to-end improvement uncertain.
+
+The isolated layout test in `doxa run build.doxa -- bench` alternates two
+update queues on the same 24 premeasured rows, with 301 samples each. Median
+`Layout.update` time fell from **3.602 µs to 0.338 µs**. That saves about
+3.3 µs per update in isolation, a small part of the full frame. This timing
+excludes constructing the queue, measuring text, painting and presenting.
+
+### Sliding the page
+
+Copying 23 rows was most of what a scroll still cost. Every page now has room for
+128 more lines, up to 512 KB. When the display has given a page back, Swen moves the
+start of the canvas down in it, and the rows that stay need no copy. At the end of the
+room it goes back to the start and copies once.
+
+- **Read in place by the GPU** (`udmabuf`): Sway holds the newest page until the next
+  commit, so the page from two frames ago slides by two rows and gets one row from the
+  newest. Buffers at the new places are asked for without waiting and kept. Until one is
+  there, the rows are copied as before.
+- **Copied by the server** (`wl_shm`): Sway gives the page back at once, and it slides by
+  one row with no copy at all.
+
+`python3 compare/terminal.py --profile-scroll BINARY`, 60 scrolls after 5 to warm up,
+with `udmabuf`:
+
+| Median per scroll | Before | Sliding |
+| --- | ---: | ---: |
+| Bytes copied | 1,126,080 | 52,224 |
+| Setup and copy | 299 µs | 53 µs |
+| Whole frame in Swen | 418 µs | 225 µs |
+
+In total 23.8 MB were copied in place of 67.6, since some scrolls still copy everything.
+The new count includes the padding at the end of each line.
+
+`python3 compare/terminal.py --pixel-compare bin/swen-before-pixels --rounds 3`:
+
+| Mode | Terminal CPU | CPU including Sway (range) | GPU including Sway | Private memory |
+| --- | ---: | ---: | ---: | ---: |
+| Swen, sliding | 1.237 ms | 2.040 ms (1.238–2.264) | 0.254 ms | 12.9 MiB |
+| Swen, copying | 1.681 ms | 2.516 ms (1.524–2.539) | 0.242 ms | 11.9 MiB |
+| Ghostty | 3.389 ms | 4.072 ms (2.133–4.926) | 1.635 ms | 56.3 MiB |
+
+Sliding won all three rounds. Its median combined CPU was **19%** below copying, for
+1 MiB more memory. Other programs were compiling on this machine at times, hence the wide
+ranges.
+
+`python3 tests/frames.py` compares 70 frames of scrolls, edits and a cursor that comes and
+goes with full repaints, for both kinds of page and at scales 1 and 2. Every pixel is the
+same. It also fails if the pages do not slide.
+
+### Scrolling at scale 2
+
+Lines are now reused at every scale where one is a whole number of pixels high. A line of 17
+units has 34 pixels at scale 2. At 1.25 it would have 21.25, and all is painted as before.
+A page has room for more lines at a larger scale, so that it slides as often.
+
+`python3 compare/terminal.py --scale 2 --pixel-compare bin/swen-before-scale --rounds 3`,
+the same window at 1440×816 pixels:
+
+| Mode | Terminal CPU | CPU including Sway (range) | GPU including Sway | Private memory |
+| --- | ---: | ---: | ---: | ---: |
+| Swen, sliding | 2.406 ms | 3.391 ms (3.185–3.468) | 0.824 ms | 21.1 MiB |
+| Swen, repainting | 7.540 ms | 8.432 ms (8.410–8.656) | 0.772 ms | 18.8 MiB |
+| Ghostty | 4.567 ms | 5.532 ms (5.435–5.606) | 5.008 ms | 56.6 MiB |
+
+This is **60%** less CPU than before, for 2.3 MiB more memory. Before, Swen needed more CPU
+than Ghostty here, and now it needs 39% less. All of it is on the private Sway. Hyprland has
+not been measured.

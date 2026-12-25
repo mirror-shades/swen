@@ -21,6 +21,13 @@ public struct TextPool {
         return @length(this.runs) - 1
     }
 
+    # Exchange descriptors without moving bytes or changing the live total.
+    public method swap(a :: int, b :: int) {
+        const saved is this.runs[a]
+        this.runs[a] is this.runs[b]
+        this.runs[b] is saved
+    }
+
     public method set(run :: int, text :: string) {
         const n is @length(text)
         this.live += n - this.size(run)

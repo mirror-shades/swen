@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const c = @cImport({
+    @cInclude("time.h");
     @cInclude("cairo/cairo.h");
     @cInclude("SDL2/SDL.h");
     // First, or the names in SDL's header hide what it declares.
@@ -157,6 +158,7 @@ const memory = std.heap.c_allocator;
 
 /// Opens a canvas for this many units.
 pub fn canvasOpen(wide: i64, high: i64) bool {
+    forgetLines();
     canvasClose();
     const w = toPixels(wide) orelse return false;
     const h = toPixels(high) orelse return false;
@@ -308,9 +310,33 @@ pub fn drawWithCairo(only: bool) void {
 // so that is sent to a queue that nobody reads (`shm_unread`). A surface of our own
 // above the window avoids it too, but Hyprland takes twice as long for large changes.
 
+/// A buffer that begins this far into a page. It is asked for with `params`, and there
+/// once the server has answered.
+const View = struct {
+    of: ?*Page = null,
+    offset: usize = 0,
+    params: ?*c.struct_wl_proxy = null,
+    buffer: ?*c.struct_wl_buffer = null,
+    refused: bool = false,
+
+    fn drop(v: *View) void {
+        if (v.params) |x| paramsDrop(x);
+        if (v.buffer) |b| c.wl_buffer_destroy(b);
+        v.* = .{};
+    }
+};
+
 const Page = struct {
     buffer: ?*c.struct_wl_buffer = null,
     pixels: []align(4096) u8 = &.{},
+    /// Makes buffers at other offsets, for a page that the server copies.
+    pool: ?*c.struct_wl_shm_pool = null,
+    /// The same for a page that the GPU reads in place: its file, and the buffers made
+    /// so far. The first begins at 0.
+    fd: c_int = -1,
+    views: [10]View = @splat(.{}),
+    /// Where in `pixels` the canvas begins.
+    offset: usize = 0,
     surface: *c.cairo_surface_t = undefined,
     cr: *c.cairo_t = undefined,
     w: i32 = 0,
@@ -407,23 +433,48 @@ fn gpuMemory(fd: c_int, size: usize) ?c_int {
     return if (made < 0) null else made;
 }
 
-/// A buffer that the GPU reads in place, or null. Asks the server and waits for the
-/// answer: the way without waiting ends the connection if it is refused.
-fn directBuffer(fd: c_int, size: usize, w: i32, h: i32, pitch: i32) ?*c.struct_wl_buffer {
+/// Asks the server for a buffer that the GPU reads in place. The listener hears of it.
+fn directAsk(fd: c_int, size: usize, offset: usize, w: i32, h: i32, pitch: i32, listener: *const ParamsListener, data: ?*anyopaque) ?*c.struct_wl_proxy {
     const makes = direct orelse return null;
     const shared = gpuMemory(fd, size) orelse return null;
     defer _ = std.c.close(shared);
     const none: ?*anyopaque = null;
     const params = c.wl_proxy_marshal_flags(makes, 1, &params_face, 3, 0, none) orelse return null;
-    defer _ = c.wl_proxy_marshal_flags(params, 0, null, 3, c.WL_MARSHAL_FLAG_DESTROY);
-    var made: ?*c.struct_wl_buffer = null;
-    _ = c.wl_proxy_add_listener(params, @ptrCast(@constCast(&params_listener)), @ptrCast(&made));
+    _ = c.wl_proxy_add_listener(params, @ptrCast(@constCast(listener)), data);
     const zero: u32 = 0;
-    _ = c.wl_proxy_marshal_flags(params, 1, null, 3, 0, shared, zero, zero, @as(u32, @intCast(pitch)), zero, zero);
+    _ = c.wl_proxy_marshal_flags(params, 1, null, 3, 0, shared, zero, @as(u32, @intCast(offset)), @as(u32, @intCast(pitch)), zero, zero);
     _ = c.wl_proxy_marshal_flags(params, 2, null, 3, 0, w, h, @as(u32, XRGB), zero);
+    return params;
+}
+
+fn paramsDrop(params: *c.struct_wl_proxy) void {
+    _ = c.wl_proxy_marshal_flags(params, 0, null, 3, c.WL_MARSHAL_FLAG_DESTROY);
+}
+
+/// Such a buffer, or null. Waits for the answer: the way without waiting ends the
+/// connection if it is refused.
+fn directBuffer(fd: c_int, size: usize, w: i32, h: i32, pitch: i32) ?*c.struct_wl_buffer {
+    var made: ?*c.struct_wl_buffer = null;
+    const params = directAsk(fd, size, 0, w, h, pitch, &params_listener, @ptrCast(&made)) orelse return null;
+    defer paramsDrop(params);
     _ = c.wl_display_roundtrip_queue(shm_display, shm_queue);
     return made;
 }
+
+fn viewMade(data: ?*anyopaque, params: ?*c.struct_wl_proxy, buffer: ?*c.struct_wl_buffer) callconv(.c) void {
+    const v: *View = @ptrCast(@alignCast(data));
+    _ = c.wl_buffer_add_listener(buffer, &page_listener, v.of);
+    v.buffer = buffer;
+    v.params = null;
+    paramsDrop(params.?);
+}
+fn viewRefused(data: ?*anyopaque, params: ?*c.struct_wl_proxy) callconv(.c) void {
+    const v: *View = @ptrCast(@alignCast(data));
+    v.refused = true;
+    v.params = null;
+    paramsDrop(params.?);
+}
+const view_listener: ParamsListener = .{ .created = viewMade, .failed = viewRefused };
 
 fn directClose() void {
     if (direct) |x| _ = c.wl_proxy_marshal_flags(x, 0, null, 3, c.WL_MARSHAL_FLAG_DESTROY);
@@ -503,28 +554,42 @@ fn pageMake(w: i32, h: i32) ?*Page {
     const size = std.mem.alignForward(usize, @as(usize, @intCast(pitch)) * @as(usize, @intCast(h)), std.heap.pageSize());
     // A pool counts its bytes in 31 bits.
     if (size > std.math.maxInt(i32)) return null;
+    // Room for a released page to slide by up to 128 lines, and more where a unit has
+    // more pixels (`slidePage`). It takes no memory until then: the first buffer for the
+    // GPU leaves it out.
+    const dense: usize = @intFromFloat(@ceil(scale));
+    const extra = @min(@as(usize, @intCast(pitch)) * 128 * dense, 512 * 1024 * dense * dense);
+    const capacity = if (size + extra <= std.math.maxInt(i32)) size + extra else size;
     const fd = std.c.memfd_create("swen", std.os.linux.MFD.CLOEXEC | std.os.linux.MFD.ALLOW_SEALING);
     if (fd < 0) return null;
-    defer _ = std.c.close(fd);
-    if (std.c.ftruncate(fd, @intCast(size)) != 0) return null;
-    const at = std.c.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+    var keep_fd = false;
+    defer if (!keep_fd) {
+        _ = std.c.close(fd);
+    };
+    if (std.c.ftruncate(fd, @intCast(capacity)) != 0) return null;
+    const at = std.c.mmap(null, capacity, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (at == std.c.MAP_FAILED) return null;
-    const bytes = @as([*]align(4096) u8, @ptrCast(@alignCast(at)))[0..size];
+    const bytes = @as([*]align(4096) u8, @ptrCast(@alignCast(at)))[0..capacity];
+    var pool: ?*c.struct_wl_shm_pool = null;
     const buffer = directBuffer(fd, size, w, h, pitch) orelse other: {
         // Refused once, it is not asked for again.
         directClose();
-        const pool = c.wl_shm_create_pool(shm, fd, @intCast(size)) orelse break :other null;
-        defer c.wl_shm_pool_destroy(pool);
+        pool = c.wl_shm_create_pool(shm, fd, @intCast(capacity)) orelse break :other null;
         break :other c.wl_shm_pool_create_buffer(pool, 0, w, h, pitch, c.WL_SHM_FORMAT_XRGB8888);
     };
     const s = c.cairo_image_surface_create_for_data(bytes.ptr, c.CAIRO_FORMAT_ARGB32, w, h, pitch);
     const x = c.cairo_create(s);
-    p.* = .{ .buffer = buffer, .pixels = bytes, .surface = s.?, .cr = x.?, .w = w, .h = h, .pitch = pitch, .behind_all = true };
+    p.* = .{ .buffer = buffer, .pixels = bytes, .pool = pool, .surface = s.?, .cr = x.?, .w = w, .h = h, .pitch = pitch, .behind_all = true };
     if (buffer == null or c.cairo_status(x) != c.CAIRO_STATUS_SUCCESS) {
         pageDrop(p);
         return null;
     }
     _ = c.wl_buffer_add_listener(buffer, &page_listener, p);
+    if (pool == null) {
+        p.views[0].buffer = buffer;
+        p.fd = fd;
+        keep_fd = true;
+    }
     return p;
 }
 
@@ -532,9 +597,68 @@ fn pageDrop(p: *Page) void {
     if (p.pixels.len == 0) return;
     c.cairo_destroy(p.cr);
     c.cairo_surface_destroy(p.surface);
-    if (p.buffer) |b| c.wl_buffer_destroy(b);
+    if (p.fd >= 0) {
+        for (&p.views) |*v| v.drop();
+        _ = std.c.close(p.fd);
+    } else if (p.buffer) |b| c.wl_buffer_destroy(b);
+    if (p.pool) |pool| c.wl_shm_pool_destroy(pool);
     _ = std.c.munmap(p.pixels.ptr, p.pixels.len);
     p.* = .{};
+}
+
+/// A buffer that begins this far into a released page, or null if there is none yet.
+/// The GPU's are kept, since the server has work with each new one. They are asked for
+/// without waiting, and there the next time around.
+fn pageView(p: *Page, offset: usize) ?*c.struct_wl_buffer {
+    if (p.pool) |pool| {
+        const made = c.wl_shm_pool_create_buffer(pool, @intCast(offset), p.w, p.h, p.pitch, c.WL_SHM_FORMAT_XRGB8888) orelse return null;
+        _ = c.wl_buffer_add_listener(made, &page_listener, p);
+        return made;
+    }
+    if (p.fd < 0) return null;
+    var free: ?*View = null;
+    for (&p.views, 0..) |*v, i| {
+        const used = v.buffer != null or v.params != null or v.refused;
+        if (used and v.offset == offset) return v.buffer;
+        // With no place left, one from another line height makes room.
+        if (!used) {
+            if (free == null or free.?.buffer != null) free = v;
+        } else if (free == null and i != 0 and v.buffer != null and v.offset != p.offset) free = v;
+    }
+    const v = free orelse return null;
+    v.drop();
+    v.offset = offset;
+    v.of = p;
+    v.params = directAsk(p.fd, p.pixels.len, offset, p.w, p.h, p.pitch, &view_listener, v);
+    v.refused = v.params == null;
+    return null;
+}
+
+/// Moves the start of a released page down by this many lines, which moves its picture
+/// up. False if the lines are not there afterwards and have to be copied: at the end of
+/// the page it goes back to the start, and without a buffer it stays as it is.
+fn slidePage(p: *Page, rows: i32) bool {
+    const pitch: usize = @intCast(p.pitch);
+    const next = p.offset + pitch * @as(usize, @intCast(rows));
+    const offset = if (next + pitch * @as(usize, @intCast(p.h)) <= p.pixels.len) next else 0;
+    if (offset == p.offset) return false;
+    const s = c.cairo_image_surface_create_for_data(p.pixels.ptr + offset, c.CAIRO_FORMAT_ARGB32, p.w, p.h, p.pitch) orelse return false;
+    const x = c.cairo_create(s);
+    const buffer = if (c.cairo_status(x) == c.CAIRO_STATUS_SUCCESS) pageView(p, offset) else null;
+    if (buffer == null) {
+        c.cairo_destroy(x);
+        c.cairo_surface_destroy(s);
+        return false;
+    }
+    if (p.pool != null) c.wl_buffer_destroy(p.buffer);
+    c.cairo_destroy(p.cr);
+    c.cairo_surface_destroy(p.surface);
+    p.offset = offset;
+    p.buffer = buffer;
+    p.surface = s;
+    p.cr = x.?;
+    pageTurn(p);
+    return offset == next;
 }
 
 /// Draws on this page from now on.
@@ -601,12 +725,13 @@ fn pageCopyAll(to: *Page, from: *Page, a: Area) void {
     var at = @as(usize, @intCast(a.y0)) * pitch + @as(usize, @intCast(a.x0)) * 4;
     var y = a.y0;
     while (y < a.y1) : (y += 1) {
-        @memcpy(to.pixels[at..][0..n], from.pixels[at..][0..n]);
+        @memcpy(to.pixels[to.offset + at ..][0..n], from.pixels[from.offset + at ..][0..n]);
         at += pitch;
     }
 }
 
 fn pagePresent() void {
+    const start = if (profiling) timestamp() else 0;
     const now = page.?;
     c.cairo_surface_flush(now.surface);
     const all: Area = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
@@ -631,10 +756,189 @@ fn pagePresent() void {
     c.wl_surface_attach(shm_surface, now.buffer, 0, 0);
     c.wl_surface_commit(shm_surface);
     _ = c.wl_display_flush(shm_display);
+    if (profiling) submit_ns = timestamp() - start;
     now.busy = true;
     handed = true;
     stale_all = false;
     stale_count = 0;
+}
+
+// The last opaque page of evenly spaced text. Keep exact bytes, never a
+// borrowed scene string or a hash that could match the wrong pixels.
+const Line = struct {
+    bytes: [256]u8 = undefined,
+    len: usize = 0,
+};
+var lines: [128]Line = undefined;
+var line_count: usize = 0;
+/// From one line to the next, in pixels and in units.
+var line_pitch: i32 = 0;
+var line_units: f64 = 0;
+var line_paper: i64 = 0;
+var line_size: f64 = 0;
+var line_color: i64 = 0;
+var line_overlay = false;
+// After a verified scroll, this page holds the preceding frame. Only
+// the first previous_keep scanlines survived that scroll unchanged.
+var previous_page: ?*Page = null;
+var previous_keep: i32 = 0;
+var matches = false;
+var recorded: usize = 0;
+var scrolls: i64 = 0;
+var copy_lines = true;
+
+// Optional per-frame wall times. Submission ends at wl_display_flush,
+// before the compositor necessarily reads the buffer.
+var profiling = false;
+var move_ns: i64 = 0;
+var moved_bytes: i64 = 0;
+var submit_ns: i64 = 0;
+
+fn timestamp() i64 {
+    var t: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1_000_000_000 + t.tv_nsec;
+}
+
+pub fn profileFrame() void {
+    profiling = true;
+    move_ns = 0;
+    moved_bytes = 0;
+    submit_ns = 0;
+}
+
+pub fn moveTime() i64 {
+    return move_ns;
+}
+
+pub fn moveBytes() i64 {
+    return moved_bytes;
+}
+
+pub fn submitTime() i64 {
+    return submit_ns;
+}
+
+/// Compare the same scene with the usual damage repaint.
+pub fn disableScrollCopy() void {
+    copy_lines = false;
+}
+
+pub fn scrollCount() i64 {
+    return scrolls;
+}
+
+pub fn forgetLines() void {
+    line_count = 0;
+    previous_page = null;
+}
+
+/// The caller has checked that the background fills the canvas.
+pub fn beginLines(pitch: f64, paper: i64, size: f64, color: i64) bool {
+    if (!copy_lines or cairo_only) return false;
+    // A line that is not a whole number of pixels high has another picture further up.
+    const step = whole(pitch * scale) orelse return false;
+    if (step < 1 or step > canvas_h) return false;
+    if (@mod(canvas_h, step) != 0 or @divExact(canvas_h, step) > @as(i32, lines.len)) return false;
+    matches = line_count != 0 and step == line_pitch and paper == line_paper and size == line_size and color == line_color;
+    line_pitch = step;
+    line_units = pitch;
+    line_paper = paper;
+    line_size = size;
+    line_color = color;
+    recorded = 0;
+    return true;
+}
+
+/// Compare with the next old row before overwriting this one. Require
+/// the actual ink, including descenders, to fit within the line.
+pub fn recordLine(text: []const u8) bool {
+    if (recorded >= lines.len or text.len > lines[0].bytes.len) return false;
+    const font = fontFor(line_size * scale, .{ 1, 0, 0, 1 }) orelse return false;
+    const all = lettersFor(font, text) orelse return false;
+    const baseline = whole(@round(font.ascent)) orelse return false;
+    // Letters stand on whole pixels, which must be as far apart as the lines are.
+    const n: i32 = @intCast(recorded);
+    const place = @as(f64, @floatFromInt(n)) * line_units * scale;
+    if (@round(place + font.ascent) != @as(f64, @floatFromInt(n * line_pitch + baseline))) return false;
+    for (text) |b| {
+        const l = &all[b];
+        if (l.h != 0 and (baseline + l.top < 0 or baseline + l.top + l.h > line_pitch)) return false;
+    }
+    if (matches and recorded + 1 < line_count) {
+        const old = &lines[recorded + 1];
+        matches = std.mem.eql(u8, old.bytes[0..old.len], text);
+    }
+    const row = &lines[recorded];
+    @memcpy(row.bytes[0..text.len], text);
+    row.len = text.len;
+    recorded += 1;
+    return true;
+}
+
+/// Return the first scanline still needing paint. A cursor in the old
+/// bottom row must not be copied into the next-to-last row.
+pub fn endLines(overlay: bool) i64 {
+    if (recorded < 4 or recorded != @as(usize, @intCast(@divExact(canvas_h, line_pitch)))) {
+        forgetLines();
+        return 0;
+    }
+    const keep = canvas_h - line_pitch * @as(i32, if (line_overlay) 2 else 1);
+    line_count = recorded;
+    line_overlay = overlay;
+    if (!matches) {
+        previous_page = null;
+        return 0;
+    }
+
+    // The entire canvas is being replaced. On Wayland copy straight from
+    // the last submitted page, skipping the usual catch-up copy.
+    ownTurn();
+    const start = if (profiling) timestamp() else 0;
+    const source = target;
+    const source_page = page;
+    const older = previous_page;
+    previous_page = null;
+    painted = .{ .x0 = 0, .y0 = 0, .x1 = canvas_w, .y1 = canvas_h };
+    pageFree();
+    // If all pages are held or allocation failed, leave the original
+    // pixels untouched and let the normal damage path handle the frame.
+    var retained: i32 = 0;
+    if (page) |p| {
+        if (p.busy) return 0;
+        if (p == source_page) {
+            if (slidePage(p, line_pitch)) retained = keep;
+        } else {
+            // Sway commonly holds the last page until the next commit.
+            // Slide the released page by two lines and copy just the gap.
+            // previous_keep excludes any old cursor that needed repainting.
+            if (p == older and slidePage(p, 2 * line_pitch))
+                retained = @min(keep, previous_keep - line_pitch);
+            previous_page = source_page;
+            previous_keep = keep;
+        }
+    }
+    const width = @as(usize, @intCast(canvas_w));
+    if (retained < keep) {
+        if (page != null or (source.stride == width and target.stride == width)) {
+            // Wayland pages have the same pitch and own their row padding.
+            const n = target.stride * @as(usize, @intCast(keep - retained));
+            const dst = target.stride * @as(usize, @intCast(retained));
+            const src = source.stride * @as(usize, @intCast(retained + line_pitch));
+            @memmove(target.px[dst..][0..n], source.px[src..][0..n]);
+        } else {
+            var y: i32 = 0;
+            while (y < keep) : (y += 1) {
+                @memcpy(target.run(y, 0, canvas_w), source.run(y + line_pitch, 0, canvas_w));
+            }
+        }
+    }
+    if (profiling) {
+        move_ns = timestamp() - start;
+        moved_bytes = @as(i64, keep - retained) * (if (page) |p| p.pitch else canvas_w * 4);
+    }
+    scrolls += 1;
+    return keep;
 }
 
 /// Starts repainting one rectangle: restricts drawing to it, and clears it unless

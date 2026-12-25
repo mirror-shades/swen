@@ -30,6 +30,8 @@ if wanted("sent") then { patch_test.sent(); @print("sent ok\n") }
 if wanted("numbered") then { patch_test.numbered(); @print("numbered ok\n") }
 if wanted("limits") then { patch_test.limits(); @print("limits ok\n") }
 if wanted("paint") then { paint_test.run(); @print("paint ok\n") }
+if wanted("scroll-patch") then { patch_test.scrolling(); @print("scroll patch ok\n") }
+if wanted("scroll") then { paint_test.scroll(); @print("scroll ok\n") }
 each seed in [1, 22, 333, 4444, 55555, 666666] {
     if wanted("repaint-{seed}") or @find(args, "repaint") > 0 then { paint_test.repaint(seed); @print("repaint {seed} ok\n") }
 }

@@ -9,7 +9,8 @@ module wire from "./wire.zig"
 import Patch, Op from "./patch.doxa"
 import Scene, NONE from "./scene.doxa"
 
-public const VERSION is 3
+public const VERSION is 4
+public const PREVIOUS is 3
 
 # From an app.
 public const HELLO is 1   # version, name
@@ -51,7 +52,7 @@ public const END is 1073741901
 # The ops in the order their numbers have on the wire, from 1.
 const OPS is [
     Op.SetText, Op.SetBackground, Op.SetForeground, Op.SetPosition, Op.SetSize, Op.SetTransform,
-    Op.SetVisibility, Op.SetProperty, Op.InsertChild, Op.RemoveNode, Op.ReplaceChildren,
+    Op.SetVisibility, Op.SetProperty, Op.InsertChild, Op.RemoveNode, Op.ReplaceChildren, Op.ScrollText,
 ]
 
 function numbersIn(op :: Op) returns int {
@@ -61,11 +62,11 @@ function numbersIn(op :: Op) returns int {
 }
 
 function hasText(op :: Op) returns tetra {
-    return op == .SetText or op == .SetProperty or op == .InsertChild or op == .ReplaceChildren
+    return op == .SetText or op == .SetProperty or op == .InsertChild or op == .ReplaceChildren or op == .ScrollText
 }
 
 function hasValue(op :: Op) returns tetra {
-    return op == .SetBackground or op == .SetForeground or op == .SetVisibility or op == .InsertChild
+    return op == .SetBackground or op == .SetForeground or op == .SetVisibility or op == .InsertChild or op == .ScrollText
 }
 
 # ---- an app's side: `startBatch`, any number of ops, `wire.finish()`
@@ -80,6 +81,13 @@ public function setText(node :: int, text :: string) {
     wire.putInt(1)
     wire.putInt(node)
     wire.putText(text)
+}
+
+public function scrollText(first :: int, count :: int, bottom :: string) {
+    wire.putInt(12)
+    wire.putInt(first)
+    wire.putText(bottom)
+    wire.putInt(count)
 }
 
 public function setBackground(node :: int, color :: int) {
@@ -169,13 +177,17 @@ public function sendBatch(peer :: int, number :: int, batch :: Patch[]) {
 # message is malformed, `wire.takenWhole()` is false afterwards; what came before
 # the fault has been applied, and the caller drops the app with all its nodes.
 public function applyBatch(^scene :: Scene, owner :: int) returns string[] {
+    return applyVersion(^scene, owner, VERSION)
+}
+
+public function applyVersion(^scene :: Scene, owner :: int, version :: int) returns string[] {
     var errors :: string[] is []
     var i is 0
     # Shared, as making an empty one for each op costs more than most ops.
     const none :: float[] is []
     while not wire.takenWhole() {
         const code is wire.takeInt()
-        if wire.spoiled() or code < 1 or code > @length(OPS) then {
+        if wire.spoiled() or code < 1 or code > @length(OPS) or (code == 12 and version < VERSION) then {
             wire.spoil()
             return errors
         }

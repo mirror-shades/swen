@@ -144,6 +144,19 @@ what is left does not depend on the number of boxes (step 6).
 
 ### 4. Scroll and move windows without drawing again
 
+- [x] **Reuse text rows on a full-window scroll.** For a single line upward,
+      Swen can [copy the previous pixels](performance.md#reusing-scrolled-lines) and
+      draw the new line. Other scroll distances and general scenes remain open.
+- [x] **Send only the new text row.** [ScrollText](performance.md#sending-one-row)
+      cut the terminal scroll batch from 2,100 to 103 bytes and saved another
+      14% of CPU including Sway.
+- [x] **[Lay out only the new row](performance.md#laying-out-one-row)** when
+      the shifted rows retain their measured dimensions.
+- [x] **[Slide the page](performance.md#sliding-the-page)** in its memory, so that most
+      scrolls copy one row or none. Saved another 19% of CPU including Sway.
+- [x] **[Reuse rows at scale 2](performance.md#scrolling-at-scale-2)**, and at others where
+      a row is a whole number of pixels high: 60% less CPU than painting again.
+
 - [ ] **Move the picture**, then draw the part that came into view and what lies on top.
       *Trial:* 0.6 ms in place of 2.3 for drawing (already with step 2), and no pixel
       differs from a full repaint. Needs an opaque background that scrolls along or has one

@@ -19,6 +19,7 @@ const GONE = -1;
 const Peer = struct {
     fd: c_int = -1,
     owner: i64 = 0,
+    version: i64 = 0,
     /// Received and not yet taken: in[start..have]. The message being read is
     /// the first `current` bytes of it.
     in: []u8 = &.{},
@@ -307,6 +308,14 @@ pub fn owner(i: i64) i64 {
     return peers[@intCast(i)].owner;
 }
 
+pub fn setVersion(i: i64, v: i64) void {
+    peers[@intCast(i)].version = v;
+}
+
+pub fn versionOf(i: i64) i64 {
+    return peers[@intCast(i)].version;
+}
+
 /// The peer with this owner number, or -1.
 pub fn peerOf(number: i64) i64 {
     for (&peers, 0..) |*p, i| if (p.fd >= 0 and p.owner == number) return @intCast(i);
@@ -523,7 +532,10 @@ fn flush(p: *Peer, patient: bool) void {
         if (n == 0 or e != EAGAIN) p.broken = true;
         break;
     }
-    std.mem.copyForwards(u8, p.out, p.out[sent..p.waiting]);
+    // A full socket can stay full for thousands of events. Only move the
+    // unsent tail when a write actually made room at the front.
+    if (sent == 0) return;
+    if (sent < p.waiting) std.mem.copyForwards(u8, p.out, p.out[sent..p.waiting]);
     p.waiting -= sent;
     if (p.waiting == 0) trim(p.out, &p.out_peak);
 }

@@ -448,3 +448,73 @@ public function run() {
     @assert(host.pixel(20, 20) == 4278190080, "repainted black")
     @assert(blue(host.pixel(20, 75)) == 255 and red(host.pixel(20, 75)) == 0, "old text cleared")
 }
+
+# Six lines fit this canvas. Move them three times before checking every
+# pixel against a fresh canvas. A cursor must never leave a copied trail.
+public function scroll() {
+    each mode in ["plain", "shift", "blocked", "variable", "cursor", "overlay", "edited", "paper", "sparse", "scaled", "doubled", "uneven"] {
+        # A line of 20 units has 25 pixels, 40, and 20.5.
+        if mode == "scaled" then host.setScale(1.25)
+        if mode == "doubled" then host.setScale(2.0)
+        if mode == "uneven" then host.setScale(1.025)
+        checkScroll(mode)
+        host.setScale(1.0)
+    }
+}
+
+function checkScroll(mode :: string) {
+    var s is Scene.new()
+    var layout is Layout.new()
+    const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (30, 60, 90, 255) \} \}", W, H)
+    var lines :: int[] is []
+    for y while y < 6 do y += 1 {
+        const row is s.create(.Text, 0)
+        s.setTextSize(row, 12.0)
+        s.setInk(row, rgba(255, 230, 215, 245))
+        s.setPosition(row, 0.0, @float(y * 20))
+        s.insert(doc.desktop, row, -1)
+        @push(lines, row)
+    }
+    const cursor is s.create(.Rect, 0)
+    s.setSize(cursor, 2.0, 20.0)
+    s.setFill(cursor, rgba(255, 100, 20, 255))
+    s.setPosition(cursor, 36.0, if mode == "overlay" or mode == "blocked" then 40.0 else 100.0)
+    s.setVisible(cursor, mode == "cursor" or mode == "doubled" or mode == "overlay" or mode == "blocked")
+    s.insert(doc.desktop, cursor, -1)
+    @assert(host.canvasOpen(W, H), "canvas")
+    const before is host.scrollCount()
+    for step while step <= 3 do step += 1 {
+        if mode == "sparse" and step > 0 then {
+            s.setBody(lines[3], "changed")
+            paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        }
+        if step > 0 and mode == "variable" then {
+            @assert(s.scrollText(lines[0], 6, "x") == "", "variable scroll")
+            @assert(@length(s.changed) == (if step == 1 then 1 else 2), "only the width transition and new line need layout")
+            if step > 1 then @assert(s.touched[lines[6 - step]], "missing narrower row")
+        } else if step > 0 and (mode == "shift" or mode == "blocked") then {
+            @assert(s.scrollText(lines[0], 6, "Line {step + 5} gy") == "", "scroll")
+            @assert(@length(s.changed) == 1 and s.changed[0] == lines[5], "expected only the bottom row in layout")
+            @assert(s.scrolled == doc.desktop, "missing page damage")
+        } else {
+            for y while y < 6 do y += 1 {
+                s.setBody(lines[y], "Line {step + y} gy")
+            }
+        }
+        if mode == "edited" then s.setBody(lines[2], "edited {step}")
+        if mode == "paper" then s.setFill(doc.desktop, rgba(30 + step, 60, 90, 255))
+        if mode == "cursor" or mode == "doubled" then s.setPosition(cursor, @float(20 + step), 100.0)
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+    }
+    const copied is host.scrollCount() - before
+    const expected is if mode == "plain" or mode == "shift" or mode == "variable" or mode == "cursor" or mode == "scaled" or mode == "doubled" then 3 else 0
+    @assert(copied == expected, "{mode}: copied {copied} times instead of {expected}")
+    const partial is snapshot()
+    @assert(host.canvasOpen(W, H), "canvas")
+    var fresh is Layout.new()
+    paint.refresh(^s, ^fresh, doc.root, 160.0, 120.0)
+    const full is snapshot()
+    each v at i in partial {
+        @assert(v == full[i], "{mode}: scroll differs at pixel {i}")
+    }
+}

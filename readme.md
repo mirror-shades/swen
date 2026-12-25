@@ -28,6 +28,9 @@ doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minut
 
 `compare/launcher.py` compares the launcher with rofi.
 
+The optional [terminal experiment](terminal/readme.md) runs a shell through
+libghostty-vt and compares Swen with Ghostty on a private display.
+
 The first build also compiles the Zig parts and can take a minute or two. After
 that it takes seconds.
 
