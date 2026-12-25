@@ -53,6 +53,8 @@ programs. Interactive shells and simple commands are the intended workload.
 python3 tests/terminal.py
 python3 tests/frames.py
 python3 compare/terminal.py --wayland
+python3 compare/terminal.py --wayland --cases scroll3,flood --scale 2
+python3 compare/terminal.py --footprint --rounds 1
 python3 compare/terminal.py --scroll-compare --rounds 4
 python3 compare/terminal.py --rounds 1 --frames 10
 ```
@@ -63,6 +65,13 @@ a full repaint, and takes about a minute. It needs what the Wayland benchmark ne
 The benchmarks need Python 3, Pillow, Ghostty, and a built Swen and client.
 Use `--verbose` for Swen frame statistics, Ghostty logs and screenshots under
 `bin/`. Leave it off for timing.
+
+On Wayland the cases are `word`, `scroll` (one line), `scroll3`, `scroll8`, `page` and
+`flood`, which is 200,000 lines without a pause. `--cases` picks some of them. The time given
+for the flood is until the terminal has accepted it, not until its end is on the screen.
+`--footprint` shows private memory, PSS, GPU memory and threads when idle, after some updates,
+and 0.2 and 1.2 seconds after a flood, for Swen and for Ghostty with and without scrollback.
+It also adds up the programs' files and the libraries they link.
 
 `--scroll-compare` runs just the Wayland scroll workload and rotates the order
 of Swen with ScrollText, Ghostty, Swen with SetText and pixel copying (SetText),

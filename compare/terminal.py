@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import os
 import re
+import shutil
 from pathlib import Path
 import socket
 import statistics
@@ -18,6 +19,10 @@ HERE = str(Path(__file__).resolve())
 BOX = (0, 23 * 17, 54, 17)
 LAST = b"\033[24;1H"
 WORDS = (b"iiiiii", b"MMMMMM")
+FLOOD = 200000
+# What the writer is asked for on Wayland, and by how many lines it scrolls.
+CASES = {"word": (b"w", 0), "scroll": (b"s", 1), "scroll3": (b"3", 3), "scroll8": (b"8", 8), "page": (b"p", 0), "flood": (b"f", 0)}
+BARE = "Ghostty without scrollback"
 
 
 def line(i):
@@ -28,10 +33,17 @@ def page(i):
     return b"".join(b"\033[%d;1H" % (y+1) + line(i+23-y) for y in range(24))
 
 
+def write_all(data):
+    data = memoryview(data)
+    while data:
+        data = data[os.write(1, data[:65536]):]
+
+
 def writer(path):
     # This process runs inside the terminal, outside its measured CPU budget.
     import tty
     tty.setraw(0)
+    flood = b"".join(b"%07d the quick brown fox jumps over the lazy dog\r\n" % n for n in range(FLOOD))
     with socket.socket(socket.AF_UNIX) as s:
         s.connect(path)
         w, h = os.get_terminal_size()
@@ -50,12 +62,20 @@ def writer(path):
                 ids = list(range(23, -1, -1)) + list(range(1, i+1))
                 data = b"\r\n".join(line(j) for j in ids[-24:])
                 data = b"\033[H" + data
+            elif cmd == b"f":
+                write_all(flood)
+                s.sendall(b"d")
+                continue
+            elif cmd.isdigit():
+                n = int(cmd)
+                data = LAST + b"".join(b"\r\n" + line(i+k) for k in range(1, n+1))
+                i += n
             else:
                 i += 1
                 data = {b"w": lambda: LAST + WORDS[i % 2],
                         b"s": lambda: LAST + b"\r\n" + line(i),
                         b"p": lambda: page(i)}[cmd]()
-            os.write(1, data)
+            write_all(data)
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--writer"]:
@@ -110,7 +130,7 @@ def session(name, env, tmp, verbose, swen="bin/swen", stats=None):
         listener.settimeout(15)
         child = [sys.executable, HERE, "--writer", path]
         pids = []
-        if name != "Ghostty":
+        if not name.startswith("Ghostty"):
             options = ["--no-scroll-copy"] if name == "Repaint" else []
             if verbose:
                 options.append("--stats")
@@ -133,7 +153,9 @@ def session(name, env, tmp, verbose, swen="bin/swen", stats=None):
                     "--font-family=Liberation Mono", "--font-size=11.25", "--foreground=ffffff",
                     "--background=282c34", "--window-padding-x=0", "--window-padding-y=0",
                     "--scrollbar=never", "--shell-integration=none", "-e"]
-        term = stack.enter_context(process(args + child, env, stderr=None if verbose or name != "Ghostty" else subprocess.DEVNULL))
+            if name == BARE:
+                args.insert(1, "--scrollback-limit=0")
+        term = stack.enter_context(process(args + child, env, stderr=None if verbose or not name.startswith("Ghostty") else subprocess.DEVNULL))
         pids.append(term.pid)
         conn = stack.enter_context(listener.accept()[0])
         conn.settimeout(5)
@@ -244,6 +266,23 @@ def render_ns(pids):
     return sum(clients.values())
 
 
+def flood_trial(conn, pids, server):
+    """CPU and GPU of the whole flood, and how long the terminal took to accept it."""
+    conn.settimeout(60)
+    conn.sendall(b"r")
+    time.sleep(.3)
+    gpu, compositor = render_ns(pids), render_ns([server])
+    before, base, start = cpu(pids), cpu([server]), time.monotonic()
+    conn.sendall(b"f")
+    if conn.recv(1) != b"d":
+        raise RuntimeError("the flood did not end")
+    took = (time.monotonic()-start)*1000
+    time.sleep(.2)
+    elapsed, wl = (cpu(pids)-before)*1000, (cpu([server])-base)*1000
+    gpu, compositor = (render_ns(pids)-gpu)/1e6, (render_ns([server])-compositor)/1e6
+    return [elapsed, wl, gpu, compositor, elapsed+wl, gpu+compositor, took]
+
+
 def wayland_trial(name, args):
     from PIL import Image
     from io import BytesIO
@@ -271,15 +310,17 @@ def wayland_trial(name, args):
             if len(set(initial)) != 24:
                 raise RuntimeError(f"{name}: missing rows")
             results = {}
-            cases = [(b"s", "scroll")] if args.scroll_compare or args.layout_compare else [(b"w", "word"), (b"s", "scroll"), (b"p", "page")]
-            for cmd, label in cases:
+            for label in args.cases:
+                if label == "flood":
+                    continue
+                cmd, lines = CASES[label]
                 conn.sendall(b"r")
                 time.sleep(.1)
                 conn.sendall(cmd)
                 changed = snapshot()
                 if changed[-1] == initial[-1]:
                     raise RuntimeError(f"{name}: no visible {label}")
-                if cmd == b"s" and changed[:-1] != initial[1:]:
+                if lines and changed[:-lines] != initial[lines:]:
                     raise RuntimeError(f"{name}: incorrect scroll")
                 if cmd == b"w" and changed[:-1] != initial[:-1]:
                     raise RuntimeError(f"{name}: extra changes")
@@ -316,8 +357,78 @@ def wayland_trial(name, args):
                         raise RuntimeError(f"{name}: scroll differs from fresh repaint")
                 results[label] = [elapsed, wl, gpu, compositor, elapsed+wl, gpu+compositor]
                 print(f"{name:7} {label:7} CPU {elapsed:.3f} + {wl:.3f}, GPU {gpu:.3f} + {compositor:.3f} ms", flush=True)
+            # Before the flood, which leaves Ghostty with its scrollback.
             results["MiB"] = [memory(pids)]
+            if "flood" in args.cases:
+                results["flood"] = flood_trial(conn, pids, server)
+                print(f"{name:7} flood   CPU {results['flood'][0]:.1f} ms, accepted in {results['flood'][-1]:.0f} ms", flush=True)
             return results
+
+
+def footprint(pid):
+    """Private memory, PSS and GPU memory in MiB, and threads."""
+    fields = dict(line.split(":", 1) for line in open(f"/proc/{pid}/smaps_rollup") if line.endswith("kB\n"))
+    clients = {}
+    units = {"": 1 / 1048576, "KiB": 1 / 1024, "MiB": 1}
+    for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
+        try:
+            text = fd.read_text()
+        except FileNotFoundError:
+            continue
+        # A client may have several descriptors, which say the same.
+        if client := re.search(r"drm-client-id:\s*(\d+)", text):
+            sizes = re.findall(r"drm-resident-\S+:\s*(\d+) ?(KiB|MiB)?", text)
+            clients[client[1]] = sum(int(n) * units[unit] for n, unit in sizes)
+    return [memory([pid]), int(fields["Pss"].split()[0]) / 1024, sum(clients.values()),
+            len(os.listdir(f"/proc/{pid}/task"))]
+
+
+def footprint_trial(name, args):
+    """What a terminal holds at four moments. One runs at a time: two would share pages."""
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="swen-vt-") as tmp, wayland(tmp, args.device, args.scale) as (env, _):
+        with session(name, env, tmp, args.verbose) as (conn, pids):
+            def note(when):
+                results[when] = [sum(v) for v in zip(*map(footprint, pids))]
+            conn.settimeout(60)
+            time.sleep(1)
+            note("idle")
+            conn.sendall(b"r")
+            for i in range(20):
+                time.sleep(.05)
+                conn.sendall((b"p", b"3", b"s")[i % 3])
+            time.sleep(.2)
+            note("used")
+            conn.sendall(b"f")
+            if conn.recv(1) != b"d":
+                raise RuntimeError("the flood did not end")
+            time.sleep(.2)
+            note("flood")
+            time.sleep(1)
+            note("settled")
+    return results
+
+
+def libraries(*programs):
+    """The files that the linker loads. What a program opens later is not among them."""
+    found = set()
+    for program in programs:
+        listed = subprocess.check_output(["ldd", program], text=True)
+        found.update(Path(p).resolve() for p in re.findall(r"(/\S+) \(0x", listed))
+    return found
+
+
+def print_sizes():
+    def size(paths):
+        return sum(p.stat().st_size for p in paths) / 1048576
+    swen = [ROOT / "bin/swen", ROOT / "bin/swen-terminal"]
+    ghostty = Path(shutil.which("ghostty")).resolve()
+    ours, theirs = libraries(*swen), libraries(ghostty)
+    own = swen + [p for p in ours if p.name.startswith("libghostty-vt")]
+    shared = [p for p in ghostty.parents[1].glob("share/ghostty/**/*") if p.is_file()]
+    print(f"Own files: Swen {size(own):.1f} MiB (with libghostty-vt), Ghostty {size([ghostty, *shared]):.1f}")
+    print(f"Linked libraries: Swen {len(ours)}, {size(ours):.1f} MiB; Ghostty {len(theirs)}, {size(theirs):.1f}; "
+          f"both use {len(ours & theirs)}")
 
 
 def profile_scroll(args):
@@ -348,6 +459,7 @@ def main():
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--wayland", action="store_true", help="private GPU-backed Sway instead of Xvfb")
     parser.add_argument("--scale", type=int, default=1, help="pixels to a unit on the private Sway")
+    parser.add_argument("--cases", default=",".join(CASES), help="which of these to run on Wayland (default: all)")
     parser.add_argument("--device", default="/dev/dri/renderD128")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--profile-scroll", metavar="BINARY",
@@ -356,15 +468,23 @@ def main():
                        help="compare scrolling against a previous ScrollText build and Ghostty")
     modes.add_argument("--scroll-compare", action="store_true",
                        help="Wayland scroll using ScrollText, SetText, full repaint and Ghostty")
+    modes.add_argument("--footprint", action="store_true", help="memory, threads and size on disk, on the private Sway")
     args = parser.parse_args()
+    args.cases = args.cases.split(",")
+    if unknown := set(args.cases) - set(CASES):
+        parser.error(f"no case called {', '.join(sorted(unknown))}")
     if args.scroll_compare or args.layout_compare:
         args.wayland = True
-    run = wayland_trial if args.wayland else trial
+        args.cases = ["scroll"]
+    run = footprint_trial if args.footprint else wayland_trial if args.wayland else trial
     if args.frames<1 or args.rounds<1:
         parser.error("positive frames and rounds required")
     if args.profile_scroll:
         return profile_scroll(args)
     runs = {"Swen": [], "Ghostty": []}
+    if args.footprint:
+        runs[BARE] = []
+        print_sizes()
     if args.layout_compare:
         runs["Before"] = []
     elif args.scroll_compare:
@@ -375,11 +495,17 @@ def main():
         start = n % len(order)
         for name in order[start:] + order[:start]:
             runs[name].append(run(name, args))
-    print("Medians: terminal CPU, Sway CPU, terminal GPU, Sway GPU, combined CPU, combined GPU (ms); private MiB" if args.wayland else
-          "Medians: terminal CPU ms, Xvfb CPU ms, request-to-X ms; private MiB")
+    if args.footprint:
+        print("Medians: private MiB, PSS MiB, GPU MiB, threads. Settled is a second after the flood")
+    else:
+        print("Medians: terminal CPU, Sway CPU, terminal GPU, Sway GPU, combined CPU, combined GPU (ms per update); private MiB. "
+              "The flood is in total, then the ms to accept it. Last, the range of the terminal CPU" if args.wayland else
+              "Medians: terminal CPU ms, Xvfb CPU ms, request-to-X ms; private MiB")
     for name, trials in runs.items():
         for key in trials[0]:
-            print(name, key, *(round(statistics.median(v), 3) for v in zip(*(t[key] for t in trials))))
+            values = [round(statistics.median(v), 3) for v in zip(*(t[key] for t in trials))]
+            first = [t[key][0] for t in trials]
+            print(name, key, *values, *([f"({min(first):.3f}-{max(first):.3f})"] if run is wayland_trial and key != "MiB" else []))
 
 
 if __name__ == "__main__":

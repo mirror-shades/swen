@@ -713,13 +713,17 @@ has 30 updates about 50 ms apart. The flood is 200,000 lines, once per round, in
   client shows plain ASCII of one size.
 
 `python3 compare/terminal.py --wayland --rounds 3 --frames 30` gave much the same for one word
-(0.97 and 3.30 ms), one line (1.45 and 4.47) and a page (3.03 and 4.47) at scale 1. The other
-cases came from a script that is not kept here. Latency and Hyprland have not been measured.
+(0.97 and 3.30 ms), one line (1.45 and 4.47) and a page (3.03 and 4.47) at scale 1. The tables
+came from a script of its own. The same command now has all their cases, with slightly other
+text, and `--scale 2`; a short run of it at scale 1 agreed. Latency and Hyprland have not been
+measured.
 
 ### Footprint
 
 One window each, on the private Sway, one run each (2026-12-25). In MiB, Swen and its client
-together:
+together. `python3 compare/terminal.py --footprint --rounds 1`, also with `--scale 2`, measures
+the same. At scale 2 it came within 4 MiB of the private memory and PSS below, and found 79 MiB
+on the GPU:
 
 | Memory | Swen, scale 1 | Ghostty, scale 1 | Swen, scale 2 | Ghostty, scale 2 |
 | --- | ---: | ---: | ---: | ---: |
@@ -730,8 +734,8 @@ together:
 | On the GPU, after 20 updates | 0 | 35 | 0 | 67 |
 
 - The client is 1.5 to 2.6 MiB of that. Swen's pages are ordinary memory and counted.
-- Without scrollback Ghostty needs about 1 MiB less after the flood. Only 0.2 s after one it
-  held 103 MiB.
+- Only 0.2 s after a flood Ghostty held 103 MiB. That is its scrollback: without one it stayed
+  at 57, and a second later the two were 2 MiB apart.
 - Another Ghostty was running on the desktop, so some pages of the measured one count as
   shared. Alone, its private memory would be higher.
 - The GPU has no memory of its own here. Its row may overlap with the others.
@@ -739,9 +743,11 @@ together:
 
 | On disk | Swen | Ghostty |
 | --- | ---: | ---: |
-| Own files | 4.1 MB | 31 MB |
-| Linked libraries | 29, 15.6 MB | 116, 105 MB |
+| Own files, MiB | 4.1 | 31 |
+| Linked libraries | 29 | 116 |
+| Their size, MiB | 15.6 | 105 |
 
-Swen's own files are Swen (2.0 MB), the client (0.03) and libghostty-vt (2.1), which is also
-among its libraries. Both use 25 of the same libraries. What is loaded while running, such as
+Swen's own files are Swen (2.0 MiB), the client (0.03) and libghostty-vt (2.1), which is also
+among its libraries. Ghostty's are its whole package; `--footprint` counts the 29 MiB of its
+program and data. Both use 25 of the same libraries. What is loaded while running, such as
 graphics drivers, is not counted.
