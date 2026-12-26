@@ -50,8 +50,9 @@ GROWTH_KB = 2000
 # Swen keeps up to four pages to draw on, each an open file.
 PAGES = 4
 # Cairo rounds a partial repaint differently, as in src/tests/paint_test.doxa. There 4 is
-# enough; here more layers lie on each other, and 5 was seen in a few pixels.
-SHADES = 8
+# enough; here more layers lie on each other. In one scene 1,500 partial repaints were up
+# to 11 off.
+SHADES = 12
 
 
 def text(s):
