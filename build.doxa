@@ -9,6 +9,9 @@
 
 import build, process, host from @std()
 
+const commands is ["swen", "test", "bench", "compare", "demo", "launcher", "apps", "race"]
+
+
 # Where the system keeps Cairo, asked of pkg-config.
 function cairoDir(variable :: string) returns string {
     const run is process.execCaptureArgs("pkg-config", ["--variable=" + variable, "cairo"]) as process.Run else {
@@ -18,14 +21,14 @@ function cairoDir(variable :: string) returns string {
     return @slice(run.stdout, 0, @length(run.stdout) - 1)
 }
 
-# The system's libraries need a newer glibc than Doxa links by default.
+# The system's libraries need a newer glibc than Zig links by default.
 var c is build.Context.new(build.Target.cross(host.arch(), "linux", "gnu.2.38"))
 c.debug is false
 c.optimization is build.Optimization.Speed
 
 const args is process.args()
 const what is if @length(args) > 1 then args[1] else "swen"
-if what != "swen" and what != "test" and what != "bench" and what != "compare" and what != "demo" and what != "launcher" and what != "apps" and what != "race" then @panic("nothing to build called '{what}'")
+if not exists x in commands where x == what then @panic("nothing to build called '{what}'")
 if what == "apps" then {
     const tested is process.execArgs("tests/apps.py", []) as process.Term else {
         @panic("cannot run tests/apps.py")
