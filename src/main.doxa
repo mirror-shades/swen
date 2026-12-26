@@ -16,7 +16,7 @@ commands:
   check <file.swen>                  validate a markup file
   dump  <file.swen>                  print the scene tree with its bounds
   shot  <file.swen> <out.png>        draw one frame to an image
-  run   [file.swen] [--stats] [--hz N]  open a window (default: root.swen)
+  run   [file.swen] [--stats] [--hz N]  open a window (default: examples/apps.swen)
 
 options:
   --size WxH    the screen size markup sees (default: 1280x720; run: the display)
@@ -407,7 +407,7 @@ function main() {
     const height is if o.height > 0 then o.height else 720
 
     if o.command == "run" and files <= 1 then {
-        runWindow(if files == 1 then o.files[0] else "root.swen", o)
+        runWindow(if files == 1 then o.files[0] else "examples/apps.swen", o)
         return
     }
     const wanted is if o.command == "shot" then 2 else 1

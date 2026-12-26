@@ -35,11 +35,11 @@ The first build also compiles the Zig parts and can take a minute or two. After
 that it takes seconds.
 
 ```sh
-bin/swen run root.swen --stats            # r reloads the file, escape quits
-bin/swen run root.swen --launcher bin/swen-launcher   # control+alt+space opens it
+bin/swen run examples/apps.swen --stats   # r reloads the file, escape quits
+bin/swen run examples/apps.swen --launcher bin/swen-launcher   # control+alt+space opens it
 bin/swen shot examples/apps.swen out.png --size 640x420
 bin/swen dump examples/apps.swen          # the scene tree with its bounds
-bin/swen check root.swen
+bin/swen check examples/apps.swen
 ```
 
 ## How it works
