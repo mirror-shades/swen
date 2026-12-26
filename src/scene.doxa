@@ -68,6 +68,10 @@ const CHUNK is 64
 const SPARSE_SLOTS is 4096
 const SPARSE_TEXT is 1048576
 
+# A scene with more than this in use is not moved, however much it holds on to.
+const MOVABLE_NODES is 4096
+const MOVABLE_TEXT is 1048576
+
 public struct Scene {
     public kind :: Kind[],
     public owner :: int[],
@@ -213,7 +217,11 @@ public struct Scene {
 
     # Whether most of what the scene holds on to is no longer used. A scene that
     # was just moved never is.
+    #
+    # It waits until little is left. Nobody is served during a move, and the scene it
+    # goes through lives as long as Swen and stays as large as the most it ever held.
     public method sparse() returns tetra {
+        if this.live > MOVABLE_NODES or this.text.held() > MOVABLE_TEXT then return false
         const slots is this.slots()
         if slots > SPARSE_SLOTS and slots > this.live * 4 then return true
         const text is this.text.capacity()

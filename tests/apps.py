@@ -838,6 +838,29 @@ def greed(w):
     expect("greed leaves nothing", [])
 
 
+def leaving(w):
+    """Large apps that close one after the other leave as little as if all went at once."""
+    before = memory(w.p.pid)
+    many = [App().open(90) for _ in range(10)]
+    for i in range(4):
+        for a in many:
+            a.batch(i, insert("a", 0, f'text {{ body "{"x" * 1000000}" }}'))
+        for a in many:
+            assert a.result(i) == []
+    full = memory(w.p.pid)
+    for a in many[1:]:
+        a.s.close()
+    time.sleep(0.6)
+    many[0].batch(9, set_text("t", "the last one"))
+    assert many[0].result(9) == []
+    many[0].s.close()
+    time.sleep(0.6)
+    after = memory(w.p.pid)
+    print(f"  ten apps with 40 MB of text: {before} -> {full} -> {after} KB")
+    assert after < before + 4000, "too much stays"
+    expect("those that leave leave nothing", [])
+
+
 def fair(w):
     """One app that floods Swen does not hold up another."""
     good, flood = App().open(), App().open()
@@ -984,7 +1007,7 @@ def names(w):
     assert os.stat(w.path).st_mode & 0o777 == 0o600
 
 
-TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, scrolling, resizing, opening, hostile, crowd, greed, fair, cost, stopping]
+TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, scrolling, resizing, opening, hostile, crowd, greed, leaving, fair, cost, stopping]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
     # A display of its own: looking for a free one, Xvfb takes that of a desktop that
