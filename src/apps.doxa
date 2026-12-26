@@ -7,22 +7,46 @@
 module markup from "./markup.doxa"
 module protocol from "./protocol.doxa"
 module wire from "./wire.zig"
+import time from @std()
 import Scene, NONE, APP_NODES, APP_TEXT from "./scene.doxa"
 
 # Reported for each batch at most; the rest are only counted.
 const MAX_REPORTS is 8
 
-# Takes at most one message from each app, so that none can keep the others or
-# the user waiting. False if there was nothing to take.
-public function attend(^scene :: Scene, root :: int) returns tetra {
+# After so many nanoseconds the rest of the apps wait for the next turn.
+const LONGEST_TURN is 4000000
+# A message of more bytes than this lets the smaller ones go first.
+const LARGE is 16384
+
+# Takes at most one message from each app, and no more once they have taken long, so
+# that none can keep the others or the user waiting. Small messages go before large
+# ones, of which at least one is taken. `first` is whose turn it is.
+# False if there was nothing to take.
+public function attend(^scene :: Scene, root :: int, ^first :: int) returns tetra {
     wire.admit()
+    const small is hear(^scene, root, ^first, false)
+    const large is hear(^scene, root, ^first, true)
+    return small or large
+}
+
+function hear(^scene :: Scene, root :: int, ^first :: int, large :: tetra) returns tetra {
+    const began is time.monotonic()
+    const places is wire.places()
+    const start is first
     var busy is false
-    for peer while peer < wire.places() do peer += 1 {
-        const kind is wire.receive(peer)
-        if kind != 0 then {
-            busy is true
-            const goes_on is kind > 0 and handle(^scene, root, peer, kind)
-            if not goes_on then dismiss(^scene, root, peer)
+    for i while i < places do i += 1 {
+        const peer is (start + i) % places
+        if (wire.nextSize(peer) > LARGE) == large then {
+            const kind is wire.receive(peer)
+            if kind != 0 then {
+                busy is true
+                const goes_on is kind > 0 and handle(^scene, root, peer, kind)
+                if not goes_on then dismiss(^scene, root, peer)
+                if time.monotonic() - began > LONGEST_TURN then {
+                    first is peer + 1
+                    return true
+                }
+            }
         }
     }
     return busy

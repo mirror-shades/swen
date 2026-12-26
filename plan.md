@@ -12,8 +12,9 @@
 
 **Known gaps**
 
-- Swen hears one message from every app before it draws. With 16 apps that each send
-  2,000 nodes and 677 KB of text at a time, a change beside them can wait 0.1 s.
+- A message is applied whole. One with 2,000 nodes and 677 KB of text takes 5 ms, but
+  30 to 55 while the processor is still at its lowest speed. When 16 apps begin to send
+  such messages at once, a change beside them can wait 0.1 s.
 - Text is one line in one font, with letters from Cairo's simple text interface: no shaping,
   wrapping or font choice.
 - Everything is drawn on the CPU, and what is turned, scaled or not ASCII by Cairo.

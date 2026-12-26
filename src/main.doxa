@@ -240,6 +240,8 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
     # When the oldest change not yet drawn came, or 0 without one.
     var waiting_since is 0
     var busy is false
+    # Which app is next to be heard.
+    var turn is 0
     # When the pointer's way was last passed on.
     var followed is 0
 
@@ -308,7 +310,7 @@ function runDocument(^session :: Session, ^kept :: Scene, ^input :: Input) {
             if patience < 0 and input.waits() then patience is 1000
             if left > 0 and (patience < 0 or left < patience) then patience is left
             const were_busy is busy
-            busy is apps.attend(^scene, root)
+            busy is apps.attend(^scene, root, ^turn)
             # Once they pause, the frame may be due sooner than it was.
             const waits is host.waitBegin()
             wire.sleep(connection, if busy or were_busy or not waits then 0 else patience)
