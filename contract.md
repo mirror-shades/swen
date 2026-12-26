@@ -199,6 +199,9 @@ Patch ops are high-level operations sent over IPC to mutate the app's scene subt
 Examples of property-level patch ops:
 
 - `SetText(nodeId, text)`
+- `ScrollText(firstId, count, bottomText)` (version 4). Move text bodies up
+  one sibling and replace the last body. The 2–128 consecutive text nodes
+  retain their ids, positions and styles.
 - `SetBackground(nodeId, background)`
 - `SetForeground(nodeId, color)`
 - `SetPosition(nodeId, x, y)`

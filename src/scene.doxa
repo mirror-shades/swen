@@ -68,6 +68,10 @@ const CHUNK is 64
 const SPARSE_SLOTS is 4096
 const SPARSE_TEXT is 1048576
 
+# A scene with more than this in use is not moved, however much it holds on to.
+const MOVABLE_NODES is 4096
+const MOVABLE_TEXT is 1048576
+
 public struct Scene {
     public kind :: Kind[],
     public owner :: int[],
@@ -136,6 +140,8 @@ public struct Scene {
     public moved :: tetra[],
     lonely :: tetra[],
     tinted :: tetra[],
+    # One text page per frame can share damage for rows with stable boxes.
+    public scrolled :: int,
     public changed :: int[],
     public bereft :: int[],
     public recoloured :: int[],
@@ -184,7 +190,7 @@ public struct Scene {
             color is [],
             visible is [], clip is [], hittable is [], wants is [],
             follows is [], stacked is [], touched is [], moved is [], lonely is [], tinted is [],
-            changed is [], bereft is [], recoloured is [], unmeasured is [],
+            scrolled is NONE, changed is [], bereft is [], recoloured is [], unmeasured is [],
             text is pool,
             buckets is [], id_next is [], id_hash is [], ids is 0, number is [],
             account_owner is [], account_nodes is [], account_text is [],
@@ -211,7 +217,11 @@ public struct Scene {
 
     # Whether most of what the scene holds on to is no longer used. A scene that
     # was just moved never is.
+    #
+    # It waits until little is left. Nobody is served during a move, and the scene it
+    # goes through lives as long as Swen and stays as large as the most it ever held.
     public method sparse() returns tetra {
+        if this.live > MOVABLE_NODES or this.text.held() > MOVABLE_TEXT then return false
         const slots is this.slots()
         if slots > SPARSE_SLOTS and slots > this.live * 4 then return true
         const text is this.text.capacity()
@@ -819,6 +829,46 @@ public struct Scene {
         this.reshape(s)
     }
 
+    # Scroll the bodies of consecutive text siblings up by one. Validate
+    # everything first, including the net charge for replacing the top line.
+    public method scrollText(first_row :: int, count :: int, text :: string) returns string {
+        if count < 2 or count > 128 then return "scroll needs 2 to 128 rows"
+        const owner is this.owner[first_row]
+        var row is first_row
+        for i while i < count do i += 1 {
+            if row == NONE or this.owner[row] != owner or this.kind[row] != .Text then return "scroll needs consecutive text siblings"
+            row is this.next[row]
+        }
+        const full is this.refusal(owner, 0, @length(text) - this.text.size(first_row * 2))
+        if full != "" then return full
+
+        # Use the cached bounds of a whole page (plus an optional cursor).
+        # Other pages in this frame still queue ordinary per-row damage.
+        const page is this.parent[first_row]
+        const whole is page != NONE and this.first[page] == first_row and (row == NONE or (this.kind[row] == .Rect and this.next[row] == NONE))
+        const share is whole and (this.scrolled == NONE or this.scrolled == page)
+
+        # The old first run travels down to the last slot. No allocation
+        # or compaction happens until all runs are back in their places.
+        row is first_row
+        for i while i < count - 1 do i += 1 {
+            const below is this.next[row]
+            this.text.swap(row * 2, below * 2)
+            this.unmeasured[row] is this.unmeasured[below] or this.detail[row] != this.detail[below]
+            if share and not this.unmeasured[row] and this.w[row] == this.w[below] and this.h[row] == this.h[below] then {
+                this.scrolled is page
+            } else {
+                if not this.unmeasured[row] then this.setMeasured(row, this.w[below], this.h[below])
+                this.reshape(row)
+            }
+            row is below
+        }
+        this.writeText(row, row * 2, text)
+        this.unmeasured[row] is true
+        this.reshape(row)
+        return ""
+    }
+
     public method setTextSize(s :: int, size :: float) {
         if this.kind[s] != .Text or this.detail[s] == size then return
         this.detail[s] is size
@@ -998,6 +1048,7 @@ public struct Scene {
             this.lonely[this.bereft[@length(this.bereft) - 1]] is false
             @pop(this.bereft)
         }
+        this.scrolled is NONE
         this.dirty is false
     }
 }

@@ -28,15 +28,18 @@ doxa run build.doxa -- compare   # compares with GTK 4 and Qt 6; takes 3-5 minut
 
 `compare/launcher.py` compares the launcher with rofi.
 
+The optional [terminal experiment](terminal/readme.md) runs a shell through
+libghostty-vt and compares Swen with Ghostty on a private display.
+
 The first build also compiles the Zig parts and can take a minute or two. After
 that it takes seconds.
 
 ```sh
-bin/swen run root.swen --stats            # r reloads the file, escape quits
-bin/swen run root.swen --launcher bin/swen-launcher   # control+alt+space opens it
+bin/swen run examples/apps.swen --stats   # r reloads the file, escape quits
+bin/swen run examples/apps.swen --launcher bin/swen-launcher   # control+alt+space opens it
 bin/swen shot examples/apps.swen out.png --size 640x420
 bin/swen dump examples/apps.swen          # the scene tree with its bounds
-bin/swen check root.swen
+bin/swen check examples/apps.swen
 ```
 
 ## How it works
@@ -82,7 +85,7 @@ document   one loaded file        scene, layout          dropped on reload
   struct into something long-lived would keep the old one alive too, so the scene
   holds none. Properties are scalars in arrays indexed by node, children are linked
   by index, removed nodes are recycled, and text is bytes in one pool that is
-  compacted in place.
+  compacted in place, a little with each text that is written.
 - **Reloading is leaving a block.** The old document goes all at once.
 - **So is shrinking.** An arena cannot give back part of itself. When most of a
   scene's slots or text are unused, the live nodes move to another scene, the old

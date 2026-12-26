@@ -12,7 +12,7 @@ SWEN, DEMO, LAUNCHER = ROOT + "/bin/swen", ROOT + "/bin/swen-demo", ROOT + "/bin
 HELLO, OPEN, BATCH, CLOSE = 1, 2, 3, 4
 WELCOME, REJECTED, SHOWN, EVENT = 101, 102, 103, 104
 PRESSED, RELEASED, MOVED, LEFT, SCROLLED, KEY, TYPED, FOCUSED = range(1, 9)
-VERSION = 3
+VERSION = 4
 NODES, TEXT = 20000, 4 * 1024 * 1024
 DESK = "root { system { %s } desktop { size ($screen_width, $screen_height) background (44, 58, 72, 255) } }"
 LOOK = 'id a size (200, 100) %s background (%d, 90, 60, 255) nodes [ text { id t position (10, 10) body "%s" } rect { id r position (150, 50) size (100, 100) } ]'
@@ -24,14 +24,14 @@ def text(s):
 
 
 class App:
-    def __init__(self, hello=True):
+    def __init__(self, hello=True, version=VERSION):
         self.events = []
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(PATH)
         self.s.settimeout(5)
         if hello:
-            self.send(HELLO, struct.pack("<i", VERSION) + text("test"))
-            assert self.read() == (WELCOME, struct.pack("<iiiii", VERSION, 800, 600, NODES, TEXT))
+            self.send(HELLO, struct.pack("<i", version) + text("test"))
+            assert self.read() == (WELCOME, struct.pack("<iiiii", version, 800, 600, NODES, TEXT))
 
     def send(self, kind, body=b""):
         self.s.sendall(struct.pack("<II", len(body), kind) + body)
@@ -563,24 +563,61 @@ def deaf(w):
     corner(user, a)
     b = App().open()
     before, code = memory(w.p.pid), user.x.XKeysymToKeycode(user.d, ord("k"))
-    for i in range(400):
+    for i in range(1, 401):
         for _ in range(100):
             user.t.XTestFakeKeyEvent(user.d, code, 1, 0)
             user.t.XTestFakeKeyEvent(user.d, code, 0, 0)
         user.flush()
-        if i % 40 == 0:
+        # Fill the unread queue in large bursts. Use smaller bursts after
+        # halfway so SDL's event queue has already reached its working size.
+        if i % (40 if i <= 200 else 20) == 0:
             b.batch(i, set_text("t", f"{i}"))
             assert b.result(i) == []
         if i == 200:
             half = memory(w.p.pid)
-    print(f"  40000 keys unread: {before} -> {memory(w.p.pid)} KB")
+    after = memory(w.p.pid)
+    print(f"  40000 keys unread: {before} -> {half} -> {after} KB")
     # What the app leaves unread, and SDL's queue, which has an end too.
-    assert memory(w.p.pid) < before + 8000 and memory(w.p.pid) < half + 100, "memory grew"
+    assert after < before + 8000 and after < half + 100, "memory grew"
     assert a.cut_off()
     b.batch(1000, set_text("t", "hello"))
     assert b.result(1000) == [], "others go on"
     b.s.close()
     expect("nothing is left", [])
+
+
+def scrolling(w):
+    """Rows retain their own styles and ids even across several ops in a batch."""
+    def rows(a, b, c):
+        return ('id page position (40, 40) size (300, 140) background (60, 70, 80, 255) nodes [ '
+                f'text {{ id 1 text_size 12 body "{a}" }} '
+                f'text {{ id 2 position (0, 30) text_size 22 body "{b}" }} '
+                f'text {{ id 3 position (0, 70) text_size 22 body "{c}" }} ]')
+
+    def shift(line, count=3):
+        return op(12, 1, text(line) + struct.pack("<i", count))
+
+    a = App()
+    a.send(OPEN, text("app { " + rows("first", "b", "third") + " }"))
+    a.batch(1, shift("longer bottom line"))
+    assert a.result(1) == []
+    expect("different row sizes", [rows("b", "third", "longer bottom line")])
+    a.batch(2, shift("next"), shift(""), set_text(2, "edit"))
+    assert a.result(2) == []
+    expect("coalesced scrolls", [rows("longer bottom line", "edit", "")])
+    a.batch(3, shift("bad", 4), set_text(3, "after"))
+    assert a.result(3) == ["op 0 on 1: scroll needs consecutive text siblings"]
+    expect("rejected scroll is atomic", [rows("longer bottom line", "edit", "after")])
+
+    old = App(version=3).open()
+    old.batch(1, set_text("t", "legacy"))
+    assert old.result(1) == []
+    old.batch(2, shift("unsupported"))
+    assert old.cut_off()
+    a.batch(4, shift("last"))
+    assert a.result(4) == []
+    expect("independent versions", [rows("edit", "after", "last")])
+    a.s.close()
 
 
 def drawing(w):
@@ -688,7 +725,7 @@ def hostile(w):
            head(12, BATCH) + struct.pack("<iii", 1, 1, 99), head(12, BATCH) + struct.pack("<iii", 1, 2**31 - 1, 1),
            head(8, BATCH) + struct.pack("<ii", 1, -1) + b"", head(9, BATCH) + struct.pack("<ii", 1, 0) + b"x",
            head(8, BATCH) + struct.pack("<ii", -5, 0), head(8, OPEN) + struct.pack("<I", 2**32 - 1) + b"abcd",
-           head(8, HELLO) + struct.pack("<iI", VERSION - 1, 0), head(8, HELLO) + struct.pack("<iI", VERSION + 1, 0)]
+           head(8, HELLO) + struct.pack("<iI", VERSION - 2, 0), head(8, HELLO) + struct.pack("<iI", VERSION + 1, 0)]
     # A good op, then something that is not one.
     for tail in (b"x", b"\0" * 4, struct.pack("<i", 12), struct.pack("<iii", 2, 5, 0)[:-1]):
         body = struct.pack("<i", 1) + set_text("t", "abc") + tail
@@ -799,6 +836,29 @@ def greed(w):
     assert left[-1] < 20000, "too much stays"
     good.s.close()
     expect("greed leaves nothing", [])
+
+
+def leaving(w):
+    """Large apps that close one after the other leave as little as if all went at once."""
+    before = memory(w.p.pid)
+    many = [App().open(90) for _ in range(10)]
+    for i in range(4):
+        for a in many:
+            a.batch(i, insert("a", 0, f'text {{ body "{"x" * 1000000}" }}'))
+        for a in many:
+            assert a.result(i) == []
+    full = memory(w.p.pid)
+    for a in many[1:]:
+        a.s.close()
+    time.sleep(0.6)
+    many[0].batch(9, set_text("t", "the last one"))
+    assert many[0].result(9) == []
+    many[0].s.close()
+    time.sleep(0.6)
+    after = memory(w.p.pid)
+    print(f"  ten apps with 40 MB of text: {before} -> {full} -> {after} KB")
+    assert after < before + 4000, "too much stays"
+    expect("those that leave leave nothing", [])
 
 
 def fair(w):
@@ -947,7 +1007,7 @@ def names(w):
     assert os.stat(w.path).st_mode & 0o777 == 0o600
 
 
-TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, resizing, opening, hostile, crowd, greed, fair, cost, stopping]
+TESTS = [names, input_, spying, jacking, launching, sandbox, deaf, drawing, scrolling, resizing, opening, hostile, crowd, greed, leaving, fair, cost, stopping]
 with tempfile.TemporaryDirectory(prefix="swen-") as TMP:
     r, w = os.pipe()
     # A display of its own: looking for a free one, Xvfb takes that of a desktop that

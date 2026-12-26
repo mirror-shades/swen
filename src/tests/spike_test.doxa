@@ -102,8 +102,40 @@ function bigText() {
     @assert(s.count() == 0, "nothing left behind")
 }
 
+# What is left must be little before it is moved: a move stops everything, and what
+# it goes through never shrinks.
+function someLeft() {
+    var s is Scene.new()
+    const root is s.create(.Container, 0)
+    each count in [4000, 1000, 25000] {
+        const app is s.create(.Container, 0)
+        s.insert(root, app, -1)
+        for i while i < count do i += 1 {
+            s.insert(app, s.create(.Rect, 0), -1)
+        }
+    }
+    s.remove(s.last(root))
+    @assert(s.slots() > s.count() * 4 and not s.sparse(), "5,000 nodes are too many to move")
+    s.remove(s.last(root))
+    @assert(s.sparse(), "4,000 are not")
+
+    const n is s.create(.Text, 0)
+    s.insert(root, n, -1)
+    {
+        var body is ""
+        for i while i < 131072 do i += 1 {
+            @push(body, "sixteen bytes.. ")
+        }
+        s.setBody(n, body)
+    }
+    @assert(not s.sparse(), "nor is 2 MB of text moved")
+    s.setBody(n, "")
+    @assert(s.sparse(), "until it is gone")
+}
+
 public function run() {
     bigText()
+    someLeft()
     var kept is Scene.new()
     const doc is markup.load(^kept, "root \{
         system \{ app \{ id one size (120, 90) position (20, 15) radius 9 background (250, 240, 230, 255) nodes [

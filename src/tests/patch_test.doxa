@@ -233,12 +233,16 @@ public function limits() {
     while @length(large) < APP_TEXT {
         large is large + large
     }
+    tell(^s, one, patch.insertChild("a", 1, "text \{ id tail body \"last\" \}"), "")
     const rest is APP_TEXT - s.textOf(one) + 3
     tell(^s, one, patch.setText("t", @slice(large, 0, rest)), "")
     @assert(s.textOf(one) == APP_TEXT, "full of text: {s.textOf(one)}")
     tell(^s, one, patch.insertChild("a", 0, "text \{ body \"x\" \}"), "too much text")
     tell(^s, one, patch.setProperty("c", "id", "cc"), "too much text")
     tell(^s, one, patch.setText("t", @slice(large, 0, rest) + "x"), "too much text")
+    tell(^s, one, patch.scrollText("t", 2, @slice(large, 0, rest) + "x"), "too much text")
+    @assert(s.body(s.find(one, "tail")) == "last", "rejected scroll changed the last row")
+    tell(^s, one, patch.removeNode("tail"), "")
     tell(^s, one, patch.setProperty("t", "body", "\"\""), "")
     tell(^s, one, patch.setProperty("c", "id", "cc"), "")
 
@@ -315,4 +319,47 @@ public function run() {
     rejects(^s, patch.setTransform("b", [1.0]), "not a transform")
     rejects(^s, patch.setProperty("b", "nonsense", "1"), "unknown property")
     rejects(^s, patch.setProperty("b", "z", "1 2"), "unexpected text")
+}
+
+# A scroll moves only the text, including when two arrive before layout.
+public function scrolling() {
+    var s is Scene.new()
+    const doc is markup.load(^s, SOURCE, 100, 100)
+    const error is markup.loadApp(^s, GUEST, doc.root, "app \{ id page size (100, 100) nodes [
+        text \{ id 1 body \"top\" \} text \{ id two body \"second\" \}
+        text \{ id 3 body \"third\" \} rect \{ size (1, 1) \} ] \}")
+    @assert(error == "", error)
+    const first is s.findNumber(GUEST, 1)
+    const middle is s.find(GUEST, "two")
+    const last is s.findNumber(GUEST, 3)
+    const shift is patch.byNumber(1, patch.scrollText("", 3, "next"))
+    tell(^s, GUEST, patch.byNumber(1, patch.scrollText("", 4, "bad")), "consecutive")
+    tell(^s, GUEST, patch.scrollText("two", 1, "bad"), "2 to 128")
+    tell(^s, GUEST, patch.scrollText("two", 129, "bad"), "2 to 128")
+    tell(^s, GUEST + 1, shift, "no such node")
+    @assert(s.body(first) == "top" and s.body(middle) == "second" and s.body(last) == "third", "partial scroll")
+    s.setMeasured(middle, 45.0, 16.0)
+    wire.compose()
+    protocol.scrollText(1, 3, "new")
+    wire.reread()
+    const errors is protocol.applyBatch(^s, GUEST)
+    @assert(wire.takenWhole() and @length(errors) == 0, "scroll rejected: {errors}")
+    @assert(s.body(first) == "second" and s.w[first] == 45.0 and not s.unmeasured[first], "lost measurement")
+    @assert(s.body(middle) == "third" and s.body(last) == "new", "wrong rows")
+    s.setTextSize(first, 20.0)
+    wire.compose()
+    protocol.add(shift)
+    wire.reread()
+    @assert(@length(protocol.applyBatch(^s, GUEST)) == 0 and wire.takenWhole(), "generic scroll")
+    @assert(s.body(first) == "third" and s.body(middle) == "new" and s.body(last) == "next", "two scrolls")
+    @assert(s.unmeasured[first] and s.unmeasured[middle] and s.unmeasured[last], "must measure pending text")
+    for i while i < 300 do i += 1 {
+        tell(^s, GUEST, patch.scrollText("two", 2, "row {i}"), "")
+    }
+    @assert(s.body(first) == "third" and s.body(middle) == "row 298" and s.body(last) == "row 299", "compaction")
+    wire.compose()
+    protocol.scrollText(1, 3, "")
+    wire.reread()
+    protocol.applyVersion(^s, GUEST, protocol.PREVIOUS)
+    @assert(wire.spoiled() and s.body(first) == "third", "legacy peer accepted a scroll")
 }

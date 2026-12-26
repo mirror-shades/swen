@@ -93,6 +93,12 @@ public struct Layout {
             this.findCovers(^scene)
             return damage
         }
+        # The shifted text still fills the same boxes. Damage the previous
+        # child bounds once, even if paint cannot copy the previous pixels.
+        if scene.scrolled != NONE then {
+            const b is this.insideRow(^scene, scene.scrolled) * 4
+            if b >= 0 then this.spoilArea(^scene, ^damage, this.inside[b], this.inside[b + 1], this.inside[b + 2], this.inside[b + 3])
+        }
         # A new color is painted where the node was last seen. This comes before
         # the boxes change; a node that also moved is damaged at both places below.
         for i while i < @length(scene.recoloured) do i += 1 {

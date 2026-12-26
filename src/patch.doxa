@@ -9,7 +9,7 @@ import Scene, Kind, NONE, DESKTOP, inRange, X, Y, WIDTH, HEIGHT, MATRIX, FIXED f
 
 public enum Op {
     SetText, SetBackground, SetForeground, SetPosition, SetSize, SetTransform,
-    SetVisibility, SetProperty, InsertChild, RemoveNode, ReplaceChildren,
+    SetVisibility, SetProperty, InsertChild, RemoveNode, ReplaceChildren, ScrollText,
 }
 
 public struct Patch {
@@ -23,7 +23,7 @@ public struct Patch {
     # A property's name.
     public key :: string,
     public numbers :: float[],
-    # A color, a child index or a truth value.
+    # A color, a child index, a row count or a truth value.
     public value :: int,
 }
 
@@ -40,6 +40,10 @@ public function byNumber(number :: int, p :: Patch) returns Patch {
 
 public function setText(node :: string, text :: string) returns Patch {
     return make(.SetText, node, text, [], 0)
+}
+
+public function scrollText(first :: string, count :: int, bottom :: string) returns Patch {
+    return make(.ScrollText, first, bottom, [], count)
 }
 
 public function setBackground(node :: string, color :: int) returns Patch {
@@ -128,6 +132,9 @@ public function perform(^scene :: Scene, owner :: int, what :: Op, number :: int
             const full is scene.refusal(owner, 0, @length(text) - @length(scene.body(s)))
             if full != "" then return full
             scene.setBody(s, text)
+        },
+        .ScrollText then {
+            return scene.scrollText(s, value, text)
         },
         .SetBackground then {
             return applyColor(^scene, s, false, value)

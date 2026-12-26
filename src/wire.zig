@@ -19,6 +19,7 @@ const GONE = -1;
 const Peer = struct {
     fd: c_int = -1,
     owner: i64 = 0,
+    version: i64 = 0,
     /// Received and not yet taken: in[start..have]. The message being read is
     /// the first `current` bytes of it.
     in: []u8 = &.{},
@@ -307,6 +308,14 @@ pub fn owner(i: i64) i64 {
     return peers[@intCast(i)].owner;
 }
 
+pub fn setVersion(i: i64, v: i64) void {
+    peers[@intCast(i)].version = v;
+}
+
+pub fn versionOf(i: i64) i64 {
+    return peers[@intCast(i)].version;
+}
+
 /// The peer with this owner number, or -1.
 pub fn peerOf(number: i64) i64 {
     for (&peers, 0..) |*p, i| if (p.fd >= 0 and p.owner == number) return @intCast(i);
@@ -339,19 +348,21 @@ fn ready(p: *const Peer) bool {
     return size > LARGEST or rest.len >= HEADER + @as(usize, size);
 }
 
+/// The size of the peer's next message, or 0 if none has arrived whole. The one
+/// before it is forgotten.
+pub fn nextSize(i: i64) i64 {
+    const p = &peers[@intCast(i)];
+    if (p.fd < 0) return 0;
+    advance(p);
+    return if (!p.broken and ready(p)) word(p.in[p.start..]) else 0;
+}
+
 /// Takes the peer's next message and returns its type, 0 if none has arrived,
 /// or -1 if the connection is over. The one before it is forgotten.
 pub fn receive(i: i64) i64 {
     const p = &peers[@intCast(i)];
     if (p.fd < 0) return 0;
-    p.start += p.current;
-    p.current = 0;
-    if (p.start == p.have) {
-        p.start = 0;
-        p.have = 0;
-        trim(p.in, &p.in_peak);
-    }
-    if (!ready(p) and p.readable) fill(p);
+    advance(p);
     if (p.broken) return GONE;
     if (!ready(p)) return 0;
     const size = word(p.in[p.start..]);
@@ -361,6 +372,18 @@ pub fn receive(i: i64) i64 {
     reading = p.in[p.start + HEADER ..][0..size];
     bad = false;
     return if (kind == 0) GONE else kind;
+}
+
+/// Leaves the message that was read, and receives more if the next is not all there.
+fn advance(p: *Peer) void {
+    p.start += p.current;
+    p.current = 0;
+    if (p.start == p.have) {
+        p.start = 0;
+        p.have = 0;
+        trim(p.in, &p.in_peak);
+    }
+    if (!ready(p) and p.readable) fill(p);
 }
 
 /// Gives back what one large message made an empty buffer take.
@@ -523,7 +546,10 @@ fn flush(p: *Peer, patient: bool) void {
         if (n == 0 or e != EAGAIN) p.broken = true;
         break;
     }
-    std.mem.copyForwards(u8, p.out, p.out[sent..p.waiting]);
+    // A full socket can stay full for thousands of events. Only move the
+    // unsent tail when a write actually made room at the front.
+    if (sent == 0) return;
+    if (sent < p.waiting) std.mem.copyForwards(u8, p.out, p.out[sent..p.waiting]);
     p.waiting -= sent;
     if (p.waiting == 0) trim(p.out, &p.out_peak);
 }

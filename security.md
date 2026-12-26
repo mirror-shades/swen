@@ -25,6 +25,7 @@ another, and gets nothing it has not asked for with `events`.
 | Keep the user in | Control+alt with any key is Swen's and never reaches an app: escape takes the keyboard away, tab passes it on, q quits | `spying` |
 | Fill Swen's memory by not reading | Movement and scrolling are left out for an app that is behind; with 1 MB of keys unread it is cut off | `deaf` |
 | Fill Swen's memory with clips and fading groups inside each other, or crash it with odd sizes | Together they hold 8 times the canvas at most; beyond that only an edge or a fading is lost | unit test `paint` |
+| Crash Swen, or stop it drawing, with text squeezed nearly flat | Text gets a Cairo surface of its own, as Cairo refuses to use one again after an error. Letters that FreeType cannot draw are filled as outlines | unit test `paint` |
 | Overload Swen or others with a fast mouse | At most one movement for each frame | `input_` |
 | Write to the user's terminal through an id | Swen prints nothing that comes from an app | |
 
