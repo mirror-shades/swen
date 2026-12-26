@@ -144,6 +144,7 @@ const Entered = struct {
     held: usize,
     layer: bool = false,
     target: Target,
+    cr: ?*c.cairo_t,
 };
 var entered: std.ArrayList(Entered) = .empty;
 /// Pixels to mix back in when a clip ends, and how much each is covered.
@@ -1183,10 +1184,10 @@ fn cornerLine(y: i32, from: i32, to: i32, k: *const Corners, line: i32, column: 
     if (x1 > x0) pixels.blend(target.run(y, x0, x1), ink, k.line(line, column + x0 - from, @intCast(x1 - x0)));
 }
 
-fn setColor(rgba: i64, opacity: f64) void {
+fn setColor(x: ?*c.cairo_t, rgba: i64, opacity: f64) void {
     const v: u32 = @truncate(@as(u64, @bitCast(rgba)));
     c.cairo_set_source_rgba(
-        cr,
+        x,
         @as(f64, @floatFromInt(v >> 24)) / 255,
         @as(f64, @floatFromInt((v >> 16) & 255)) / 255,
         @as(f64, @floatFromInt((v >> 8) & 255)) / 255,
@@ -1220,14 +1221,14 @@ pub fn fillBox(wide: f64, high: f64, round: f64, rgba: i64, opacity: f64) void {
         }
     }
     cairoTurn();
-    setColor(rgba, opacity);
+    setColor(cr, rgba, opacity);
     boxPath(cr.?, w, h, r);
     c.cairo_fill(cr);
 }
 
 fn enter() void {
     // Without memory for a few numbers there is nothing left to do.
-    entered.append(memory, .{ .area = area, .edges = edges.items.len, .held = held.items.len, .target = target }) catch @panic("no memory");
+    entered.append(memory, .{ .area = area, .edges = edges.items.len, .held = held.items.len, .target = target, .cr = cr }) catch @panic("no memory");
 }
 
 pub fn clipBegin() void {
@@ -1339,18 +1340,22 @@ pub fn layerBegin(x0: f64, y0: f64, x1: f64, y1: f64) void {
     narrowTo(around(x0 * scale - 1, y0 * scale - 1, x1 * scale + 1, y1 * scale + 1, area));
     if (area.empty()) return;
     if (!roomFor(area.size())) return;
-    cairoTurn();
-    c.cairo_save(cr);
-    c.cairo_push_group(cr);
-    const s = c.cairo_get_group_target(cr);
-    var x: f64 = 0;
-    var y: f64 = 0;
-    c.cairo_surface_get_device_offset(s, &x, &y);
-    const usable = c.cairo_status(cr) == c.CAIRO_STATUS_SUCCESS and c.cairo_image_surface_get_format(s) == c.CAIRO_FORMAT_ARGB32;
-    if (!usable) @panic("no memory");
+    // A surface of its own and not a group of Cairo's: if there is none to be had, only
+    // the fading is lost, and the canvas is still good.
+    const s = c.cairo_image_surface_create(c.CAIRO_FORMAT_ARGB32, area.x1 - area.x0, area.y1 - area.y0);
+    c.cairo_surface_set_device_offset(s, @floatFromInt(-area.x0), @floatFromInt(-area.y0));
+    const x = c.cairo_create(s);
+    if (c.cairo_status(x) != c.CAIRO_STATUS_SUCCESS) {
+        c.cairo_destroy(x);
+        c.cairo_surface_destroy(s);
+        return;
+    }
+    ownTurn();
+    cr = x;
     target = .of(s.?);
-    target.x = @intFromFloat(-x);
-    target.y = @intFromFloat(-y);
+    target.x = area.x0;
+    target.y = area.y0;
+    cairo_clip = false;
     layered += area.size();
     entered.items[entered.items.len - 1].layer = true;
 }
@@ -1359,11 +1364,21 @@ pub fn layerEnd(opacity: f64) void {
     const e = entered.pop().?;
     if (e.layer) {
         layered -= area.size();
+        // So that Cairo sees what others drew on it.
         cairoTurn();
-        c.cairo_pop_group_to_source(cr);
-        c.cairo_paint_with_alpha(cr, opacity);
-        c.cairo_restore(cr);
+        const s = target.surface;
+        c.cairo_destroy(cr);
+        cr = e.cr;
         target = e.target;
+        cairo_turn = false;
+        cairo_clip = false;
+        cairoTurn();
+        c.cairo_identity_matrix(cr);
+        c.cairo_set_source_surface(cr, s, 0, 0);
+        c.cairo_paint_with_alpha(cr, opacity);
+        // The canvas would hold on to it as its color.
+        c.cairo_set_source_rgb(cr, 0, 0, 0);
+        c.cairo_surface_destroy(s);
     }
     narrowTo(e.area);
     cairo_matrix = false;
@@ -1714,22 +1729,67 @@ pub fn drawText(text: []const u8, size: f64, rgba: i64, opacity: f64) void {
     if (drawLetters(font, text, ink)) return;
     const z = cText(text) orelse return;
     defer memory.free(z);
-    cairoTurn();
-    c.cairo_set_scaled_font(cr, font.font);
-    setColor(rgba, opacity);
+    ownTurn();
+    const cairo = textContext(font, rgba, opacity) orelse return;
+    defer c.cairo_destroy(cairo);
     var x: f64 = 0;
     var y: f64 = font.ascent;
     // Upright text sits on a whole pixel. Between two, Cairo loses the faint
     // edge of a glyph when only part of it is repainted. It also has to stand still
     // on a screen where a unit is a pixel and a half.
     if (font.key[2] == 0 and font.key[3] == 0) {
-        c.cairo_user_to_device(cr, &x, &y);
+        c.cairo_user_to_device(cairo, &x, &y);
         x = @round(x);
         y = @round(y);
-        c.cairo_device_to_user(cr, &x, &y);
+        c.cairo_device_to_user(cairo, &x, &y);
     }
-    c.cairo_move_to(cr, x, y);
-    c.cairo_show_text(cr, z.ptr);
+    c.cairo_move_to(cairo, x, y);
+    c.cairo_show_text(cairo, z.ptr);
+    if (c.cairo_status(cairo) != c.CAIRO_STATUS_SUCCESS) drawOneByOne(font, z, x, y, rgba, opacity);
+}
+
+/// Cairo for one text, on the pixels of the area. FreeType fails to draw some letters that
+/// are squeezed nearly flat, and Cairo then refuses to use the context and the surface ever
+/// again. So the canvas's own must not be used for text.
+fn textContext(font: *const ScaledFont, rgba: i64, opacity: f64) ?*c.cairo_t {
+    const s = c.cairo_image_surface_create_for_data(
+        @ptrCast(target.run(area.y0, area.x0, area.x1).ptr),
+        c.CAIRO_FORMAT_ARGB32,
+        area.x1 - area.x0,
+        area.y1 - area.y0,
+        @intCast(target.stride * 4),
+    );
+    defer c.cairo_surface_destroy(s);
+    c.cairo_surface_set_device_offset(s, @floatFromInt(-area.x0), @floatFromInt(-area.y0));
+    const x = c.cairo_create(s) orelse return null;
+    applyMatrix(x);
+    c.cairo_set_scaled_font(x, font.font);
+    setColor(x, rgba, opacity);
+    if (c.cairo_status(x) == c.CAIRO_STATUS_SUCCESS) return x;
+    c.cairo_destroy(x);
+    return null;
+}
+
+/// Draws a text of which Cairo has drawn nothing, as it failed at some letter. Those that
+/// fail are filled as outlines. The others are drawn as ever, so that they look the same
+/// when only a part without the failing ones is painted again.
+fn drawOneByOne(font: *const ScaledFont, z: [:0]const u8, x: f64, y: f64, rgba: i64, opacity: f64) void {
+    var glyphs: ?[*]c.cairo_glyph_t = null;
+    var count: c_int = 0;
+    if (c.cairo_scaled_font_text_to_glyphs(font.font, x, y, z.ptr, @intCast(z.len), @ptrCast(&glyphs), &count, null, null, null) != c.CAIRO_STATUS_SUCCESS) return;
+    defer c.cairo_glyph_free(glyphs);
+    var cairo = textContext(font, rgba, opacity) orelse return;
+    defer c.cairo_destroy(cairo);
+    for (0..@intCast(count)) |i| {
+        const glyph = &glyphs.?[i];
+        c.cairo_show_glyphs(cairo, glyph, 1);
+        if (c.cairo_status(cairo) == c.CAIRO_STATUS_SUCCESS) continue;
+        const fresh = textContext(font, rgba, opacity) orelse return;
+        c.cairo_destroy(cairo);
+        cairo = fresh;
+        c.cairo_glyph_path(cairo, glyph, 1);
+        c.cairo_fill(cairo);
+    }
 }
 
 /// False if Cairo must do it.
@@ -1780,6 +1840,8 @@ pub fn savePng(path: []const u8) bool {
     const z = std.heap.c_allocator.dupeZ(u8, path) catch return false;
     defer std.heap.c_allocator.free(z);
     c.cairo_surface_flush(s);
+    // It may never have drawn on it itself, and would store an alpha that is not needed.
+    c.cairo_surface_mark_dirty(s);
     return c.cairo_surface_write_to_png(s, z.ptr) == c.CAIRO_STATUS_SUCCESS;
 }
 

@@ -341,6 +341,46 @@ function odd() {
     @assert(host.pixel(80, 60) == 4278190335 and host.canvasOk(), "the background again")
 }
 
+# Text squeezed nearly flat, which FreeType cannot draw in part. Once that broke the
+# canvas for good, and the next group that fades ended Swen.
+function squeezed() {
+    each turn in ["1.78125, -3.65625, -1.546875, 2.859375", "-0.75, 1.375, 0.375, -0.625", "0.625, 0.875, 0.75, 0.875"] {
+        var s is Scene.new()
+        var layout is Layout.new()
+        const doc is markup.load(^s, "root \{ system \{\} desktop \{ size (160, 120) background (0, 0, 255, 255) nodes [
+            transform \{ matrix ({turn}, 80, 60) nodes [ text \{ position (-20, -8) text_size 11 color (255, 0, 0, 255) body \"WM#$%&48@ gy\" \} ] \}
+            container \{ opacity 0.5 nodes [
+                rect \{ size (20, 20) background (0, 255, 0, 255) \}
+                rect \{ size (20, 20) background (255, 0, 0, 255) \}
+                transform \{ matrix ({turn}, 60, 90) nodes [ text \{ text_size 11 color (255, 0, 0, 255) body \"#$%&48@\" \} ] \}
+            ] \}
+            rect \{ id cover size (30, 120) position (65, 0) background (0, 0, 255, 255) visible false \}
+        ] \} \}", W, H)
+        @assert(doc.error == "", doc.error)
+        @assert(host.canvasOpen(W, H), "canvas")
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        @assert(host.canvasOk(), "text squeezed by {turn} broke the canvas")
+        const mixed is host.pixel(10, 10)
+        @assert(red(mixed) > 125 and red(mixed) < 130, "a group still fades after it: {mixed}")
+        const whole is snapshot()
+        var inked is 0
+        each p in whole {
+            if red(p) > 0 then inked += 1
+        }
+        @assert(inked > 420, "the text shows beside the box of 400 pixels: {inked}")
+        # Part of the text is painted again, with and without the letters that fail.
+        const cover is s.find(0, "cover")
+        s.setVisible(cover, true)
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        s.setVisible(cover, false)
+        paint.refresh(^s, ^layout, doc.root, 160.0, 120.0)
+        const again is snapshot()
+        for i while i < @length(whole) do i += 1 {
+            @assert(alike(whole[i], again[i]), "squeezed by {turn}, painted again in part, pixel {i} is {again[i]}, not {whole[i]}")
+        }
+    }
+}
+
 # A picture at scale 2 is the one at scale 1 of everything twice as large, and a text
 # keeps its size to within the pixels that its letters stand on.
 function doubled() {
@@ -402,6 +442,7 @@ function doubled() {
 
 public function run() {
     odd()
+    squeezed()
     doubled()
     covered()
     scattered()
