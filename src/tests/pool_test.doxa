@@ -1,0 +1,60 @@
+# The text pool against a plain list of strings, through random changes.
+
+import TextPool from "../pool.doxa"
+
+function pick(^seed :: int, count :: int) returns int {
+    seed is (seed * 1103515245 + 12345) % 2147483648
+    return seed // 65536 % count
+}
+
+function body(^seed :: int, most :: int) returns string {
+    var out is ""
+    const n is pick(^seed, most)
+    const tag is pick(^seed, 9000)
+    while @length(out) < n {
+        @push(out, "{tag}-{@length(out)};")
+    }
+    return out
+}
+
+public function run(first :: int) {
+    var seed is first
+    var most is 0
+    var top is 0
+    var pool :: TextPool
+    var model :: string[] is []
+    for i while i < 400 do i += 1 {
+        pool.addRun()
+        @push(model, "")
+    }
+    for turn while turn < 60000 do turn += 1 {
+        const r is pick(^seed, 400)
+        const what is pick(^seed, 10)
+        if what < 7 then {
+            const t is body(^seed, if pick(^seed, 40) == 0 then 6000 else 60)
+            pool.set(r, t)
+            model[r] is t
+        } else if what < 8 then {
+            pool.set(r, "")
+            model[r] is ""
+        } else {
+            const q is pick(^seed, 400)
+            pool.swap(r, q)
+            const saved is model[r]
+            model[r] is model[q]
+            model[q] is saved
+        }
+        if turn % 500 == 0 then {
+            var live is 0
+            for i while i < 400 do i += 1 {
+                @assert(pool.get(i) == model[i], "seed {first} turn {turn} run {i}")
+                live += @length(model[i])
+            }
+            @assert(pool.held() == live, "live bytes")
+            if pool.capacity() > most then most is pool.capacity()
+            if live > top then top is live
+        }
+    }
+    # Room is twice what is in use, and a quarter more is written while runs slide down.
+    @assert(most < top * 3, "{most} bytes for {top} in use")
+}

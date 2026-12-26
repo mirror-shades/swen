@@ -12,9 +12,8 @@
 
 **Known gaps**
 
-- When the text pool fills up, all live text is copied at once: with 4 MB of it,
-  one change in several hundred thousand took 140 ms. An app may have 4 MB and all
-  apps 64 MB, so this can still happen.
+- Swen hears one message from every app before it draws. With 16 apps that each send
+  2,000 nodes and 677 KB of text at a time, a change beside them can wait 0.1 s.
 - Text is one line in one font, with letters from Cairo's simple text interface: no shaping,
   wrapping or font choice.
 - Everything is drawn on the CPU, and what is turned, scaled or not ASCII by Cairo.

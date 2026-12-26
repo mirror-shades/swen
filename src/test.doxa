@@ -6,6 +6,7 @@ module layout_test from "./tests/layout_test.doxa"
 module markup_test from "./tests/markup_test.doxa"
 module patch_test from "./tests/patch_test.doxa"
 module paint_test from "./tests/paint_test.doxa"
+module pool_test from "./tests/pool_test.doxa"
 module soak_test from "./tests/soak_test.doxa"
 module spike_test from "./tests/spike_test.doxa"
 import process from @std()
@@ -20,6 +21,9 @@ if wanted("scene") then { scene_test.run(); @print("scene ok\n") }
 if wanted("index") then { scene_test.idIndex(1000); @print("index ok\n") }
 # Memcheck makes the long one take minutes.
 if wanted("short-index") then { scene_test.idIndex(150); @print("short index ok\n") }
+each seed in [1, 22, 333] {
+    if wanted("pool-{seed}") or @find(args, "pool") > 0 then { pool_test.run(seed); @print("pool {seed} ok\n") }
+}
 if wanted("layout") then { layout_test.run(); @print("layout ok\n") }
 each seed in [3, 55, 999] {
     if wanted("chunks-{seed}") or @find(args, "chunks") > 0 then { layout_test.chunks(seed); @print("chunks {seed} ok\n") }

@@ -2,18 +2,36 @@
 #
 # A Doxa arena frees nothing until its block ends, so a string stored into a
 # long-lived struct keeps the string it replaced alive as well. The pool avoids
-# that: every run of text is bytes in one array, written in place. When the
-# array fills, live runs are slid together; it only grows when more than half
-# of it is live, so its size follows the text it holds, never its history.
+# that: every run of text is bytes in one array, written in place. New text goes to
+# the end. When that has come far enough, live runs are slid down over the dead ones,
+# a few with each text that is written, so that nobody waits for all of them. The
+# array's size follows the text it holds, never its history.
 
 const SPAN is 2147483648
 
+# Before each run in the bytes: whose it is and how long, four bytes each.
+const HEADER is 8
+
+# How many bytes are slid for each that is written, and at least. With 4, the array
+# is at most a quarter longer than `room` when all of it has been slid.
+const PACE is 4
+const LEAST is 4096
+# What it costs to look at a run, in bytes slid.
+const LOOK is 32
+
 public struct TextPool {
     bytes :: byte[],
-    # Where each run starts and how long it is, as start * SPAN + length.
+    # Where each run's header is and how long its text, as start * SPAN + length.
     runs :: int[],
     used :: int,
     live :: int,
+    # How far the bytes may be used before runs are slid down.
+    room :: int,
+    # While they are: everything before `packed` is in place, and `ahead` is the next
+    # run to look at.
+    sliding :: tetra,
+    packed :: int,
+    ahead :: int,
 
     # Adds an empty run and returns its index.
     public method addRun() returns int {
@@ -21,11 +39,13 @@ public struct TextPool {
         return @length(this.runs) - 1
     }
 
-    # Exchange descriptors without moving bytes or changing the live total.
+    # Exchange descriptors without moving text or changing the live total.
     public method swap(a :: int, b :: int) {
         const saved is this.runs[a]
         this.runs[a] is this.runs[b]
         this.runs[b] is saved
+        if this.runs[a] != 0 then this.writeNumber(this.runs[a] // SPAN, a)
+        if this.runs[b] != 0 then this.writeNumber(this.runs[b] // SPAN, b)
     }
 
     public method set(run :: int, text :: string) {
@@ -33,20 +53,36 @@ public struct TextPool {
         this.live += n - this.size(run)
         this.runs[run] is 0
         if n == 0 then return
-        if this.used + n > @length(this.bytes) then this.reserve(n)
-        const src is @unpack(text)
+        if not this.sliding and this.used + HEADER + n > this.room then {
+            this.sliding is true
+            this.packed is 0
+            this.ahead is 0
+        }
+        if this.sliding then this.slide((HEADER + n) * PACE + LEAST)
         const base is this.used
-        for i while i < n do i += 1 {
-            this.bytes[base + i] is src[i]
+        const end is base + HEADER + n
+        while @length(this.bytes) < base + HEADER {
+            @push(this.bytes, 0x00)
+        }
+        this.writeNumber(base, run)
+        this.writeNumber(base + 4, n)
+        const src is @unpack(text)
+        const there is @length(this.bytes) - base - HEADER
+        const over is if there < n then there else n
+        for i while i < over do i += 1 {
+            this.bytes[base + HEADER + i] is src[i]
+        }
+        for i is over while i < n do i += 1 {
+            @push(this.bytes, src[i])
         }
         this.runs[run] is base * SPAN + n
-        this.used is base + n
+        this.used is end
     }
 
     # The run as a string in the caller's arena.
     public method get(run :: int) returns string {
         if this.runs[run] == 0 then return ""
-        return @pack(@slice(this.bytes, this.runs[run] // SPAN, this.size(run)))
+        return @pack(@slice(this.bytes, this.runs[run] // SPAN + HEADER, this.size(run)))
     }
 
     public method size(run :: int) returns int {
@@ -67,43 +103,42 @@ public struct TextPool {
         return this.live
     }
 
-    # Makes room for `n` more bytes: slides live runs together, then grows if
-    # they would still fill more than half the array.
-    method reserve(n :: int) {
-        # `set` has counted the new text already, but its run is still empty.
-        const live is this.live - n
-        const packed :: byte[] is this.livePacked()
-        for i while i < live do i += 1 {
-            this.bytes[i] is packed[i]
-        }
-        var next is 0
-        for r while r < @length(this.runs) do r += 1 {
-            const size is this.size(r)
-            if size > 0 then {
-                this.runs[r] is next * SPAN + size
-                next += size
+    # Slides runs down until about so many bytes have moved, or all are in place.
+    method slide(most :: int) {
+        var left is most
+        while this.ahead < this.used and left > 0 {
+            const place is this.ahead
+            const run is this.readNumber(place)
+            const n is this.readNumber(place + 4)
+            this.ahead is place + HEADER + n
+            left -= LOOK
+            # Dead unless the run it was written for is still here.
+            if this.runs[run] == place * SPAN + n then {
+                const target is this.packed
+                if target < place then {
+                    for i while i < HEADER + n do i += 1 {
+                        this.bytes[target + i] is this.bytes[place + i]
+                    }
+                    this.runs[run] is target * SPAN + n
+                    left -= HEADER + n
+                }
+                this.packed is target + HEADER + n
             }
         }
-        this.used is live
-
-        const wanted is (live + n) * 2
-        if wanted > @length(this.bytes) then {
-            for k is @length(this.bytes) while k < wanted do k += 1 {
-                @push(this.bytes, 0x00)
-            }
-        }
+        if this.ahead < this.used then return
+        this.used is this.packed
+        this.sliding is false
+        if this.used * 2 > this.room then this.room is this.used * 2
     }
 
-    # Every live run's bytes, in run order.
-    method livePacked() returns byte[] {
-        var out :: byte[] is []
-        for r while r < @length(this.runs) do r += 1 {
-            const start is this.runs[r] // SPAN
-            const stop is start + this.size(r)
-            for i is start while i < stop do i += 1 {
-                @push(out, this.bytes[i])
-            }
-        }
-        return out
+    method writeNumber(at_ :: int, value :: int) {
+        this.bytes[at_] is @byte(value % 256)
+        this.bytes[at_ + 1] is @byte(value // 256 % 256)
+        this.bytes[at_ + 2] is @byte(value // 65536 % 256)
+        this.bytes[at_ + 3] is @byte(value // 16777216)
+    }
+
+    method readNumber(at_ :: int) returns int {
+        return @int(this.bytes[at_]) + @int(this.bytes[at_ + 1]) * 256 + @int(this.bytes[at_ + 2]) * 65536 + @int(this.bytes[at_ + 3]) * 16777216
     }
 }

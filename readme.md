@@ -85,7 +85,7 @@ document   one loaded file        scene, layout          dropped on reload
   struct into something long-lived would keep the old one alive too, so the scene
   holds none. Properties are scalars in arrays indexed by node, children are linked
   by index, removed nodes are recycled, and text is bytes in one pool that is
-  compacted in place.
+  compacted in place, a little with each text that is written.
 - **Reloading is leaving a block.** The old document goes all at once.
 - **So is shrinking.** An arena cannot give back part of itself. When most of a
   scene's slots or text are unused, the live nodes move to another scene, the old
